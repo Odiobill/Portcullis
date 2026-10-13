@@ -98,13 +98,14 @@
       <p class="error">{{.BackupsError}}</p>
     {{else if .Backups}}
     <table>
-      <tr><th>Name</th><th>Size (bytes)</th><th>Last modified (UTC)</th><th>Actions</th></tr>
+      <tr><th>Database</th><th>Name</th><th>Size (bytes)</th><th>Last modified (UTC)</th><th>Actions</th></tr>
       {{range .Backups}}
       <tr>
+        <td>{{if .Database}}{{.Database}}{{else}}&mdash;{{end}}</td>
         <td>{{.Name}}</td>
         <td>{{.Size}}</td>
         <td>{{.ModTime.UTC.Format "2006-01-02 15:04:05"}}</td>
-        <td><a href="/backups/{{.Name}}">Download</a></td>
+        <td><a href="/backups/{{.Selection}}">Download</a></td>
       </tr>
       {{end}}
     </table>

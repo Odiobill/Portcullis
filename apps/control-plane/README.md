@@ -60,18 +60,37 @@ go build ./...
 Out of scope for Slices 2–3: applying migrations, Caddy execution, backups, Compose wiring,
 and deployment (see `Projects/Portcullis/go-replacement-work-slices.md`).
 
-## Backup browser (Slice 4b)
+## Backup browser (Slice 4b, B2)
 
 `internal/backups` is a read-only browser over one configured absolute
-backup directory (default `/backups`). It lists regular files directly
-inside that directory — newest first, name tie-break — and serves a
-selected listed file via `GET /backups/{name}` after owner-session
-verification. Download names are validated as safe basenames and
-resolved inside the store; symlinks, directories, and non-regular files
-are never listed or downloadable; all failures return bounded English
-errors without host paths. Downloads stream with
-`application/octet-stream`, safe attachment disposition, and correct
-length. No backup creation, deletion, retention, or upload exists.
+backup directory (default `/backups`). It lists the documented one-level
+store: safe legacy root archives plus recognized
+`<database>/<YYYY-MM-DD>.dump`, `weekly-<YYYY-MM-DD>.dump`, and
+`monthly-<YYYY-MM-DD>.dump` artifacts for validated database directories.
+Results are newest first with a deterministic database/name tie-break, and
+a download is selected by exactly one root basename or exactly
+`database/basename` (`GET /backups/{name}` or
+`GET /backups/{db}/{name}`) after owner-session verification. Headers always
+use the validated artifact basename, never the raw selection.
+
+Containment is descriptor-relative: the root is opened with
+`O_DIRECTORY|O_NOFOLLOW`, each database directory is opened relative to that
+descriptor with `O_DIRECTORY|O_NOFOLLOW`, and each artifact is opened
+relative to the directory descriptor with `O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC`,
+verifying regularity on the opened descriptor. A final-component
+`O_NOFOLLOW` alone would not stop an intermediate directory swap; holding
+the descriptors does.
+
+Hidden entries, `.portcullis` metadata, private staging, run locks, attempt
+status files, temporary/unfinished files, symlinks, directories, FIFOs, and
+other non-regular entries are never listable or downloadable. Listing is
+bounded (`MaxDatabases`, `MaxRootArtifacts`, `MaxArtifactsPerDatabase`,
+`MaxListedArtifacts`, and a per-directory entry cap); exceeding a bound is
+an explicit `ErrLimitExceeded` state, never a misleading empty or truncated
+inventory. All failures return bounded English errors without host paths.
+Downloads stream with `application/octet-stream`, safe attachment
+disposition, and correct length. No backup creation, deletion, retention,
+restore, or upload exists, and no backup-trigger endpoint is exposed.
 
 ## Opt-in project database provisioning (Slice 4c1)
 

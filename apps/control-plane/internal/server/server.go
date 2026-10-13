@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /services/{id}", s.requireSession(s.requireCSRF(s.handleEditService)))
 	mux.HandleFunc("POST /services/{id}/delete", s.requireSession(s.requireCSRF(s.handleDeleteService)))
 	mux.HandleFunc("GET /backups/{name}", s.requireSession(s.handleBackupDownload))
+	mux.HandleFunc("GET /backups/{db}/{name}", s.requireSession(s.handleBackupDownload))
 	mux.HandleFunc("POST /caddy/reload", s.requireSession(s.requireCSRF(s.handleCaddyReload)))
 	mux.HandleFunc("POST /services/{id}/dump", s.requireSession(s.requireCSRF(s.handleServiceDump)))
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
@@ -229,11 +230,16 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.backups != nil {
 		files, err := s.backups.List()
-		if err != nil {
+		switch {
+		case errors.Is(err, backups.ErrLimitExceeded):
+			s.logger.Info("backup store exceeded the safe listing limit")
+			data.BackupsAvailable = true
+			data.BackupsError = "The backup store exceeds the safe listing limit."
+		case err != nil:
 			s.logger.Info("backup store unavailable", "err", err)
 			data.BackupsAvailable = true
 			data.BackupsError = "The backup store is not available."
-		} else {
+		default:
 			data.BackupsAvailable = true
 			data.Backups = files
 		}
@@ -244,19 +250,38 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleBackupDownload streams one listed backup as a download. The name
-// comes only from the route segment, is validated as a safe basename, and
-// is resolved inside the configured store; no request input can select a
-// directory or arbitrary host path.
+// handleBackupDownload streams one listed backup as a download. The
+// selection is either one validated root basename or exactly a validated
+// database directory plus basename; no request input can select a
+// directory, a deeper path, or an arbitrary host path. Headers always use
+// the validated artifact basename, never the raw selection.
 func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	if s.backups == nil {
 		http.Error(w, "The backup store is not available in this build.", http.StatusServiceUnavailable)
 		return
 	}
-	f, meta, err := s.backups.Open(r.PathValue("name"))
+	// Reject raw or percent-encoded separators outright, even when they
+	// happen to resolve to a valid selection, so no separator trick is ever
+	// accepted as a path.
+	if containsEncodedSeparator(r.URL) {
+		http.Error(w, "The selected backup was not found.", http.StatusNotFound)
+		return
+	}
+	selection := r.PathValue("name")
+	if db := r.PathValue("db"); db != "" {
+		selection = db + "/" + selection
+	}
+	f, meta, err := s.backups.Open(selection)
 	if err != nil {
 		s.logger.Info("backup download rejected", "err", err)
-		http.Error(w, "The selected backup was not found.", http.StatusNotFound)
+		switch {
+		case errors.Is(err, backups.ErrStoreUnavailable):
+			http.Error(w, "The backup store is not available.", http.StatusServiceUnavailable)
+		case errors.Is(err, backups.ErrLimitExceeded):
+			http.Error(w, "The backup store exceeds the safe listing limit.", http.StatusServiceUnavailable)
+		default:
+			http.Error(w, "The selected backup was not found.", http.StatusNotFound)
+		}
 		return
 	}
 	defer f.Close()
@@ -267,6 +292,13 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.Copy(w, f); err != nil {
 		s.logger.Error("backup download stream failed", "err", err)
 	}
+}
+
+// containsEncodedSeparator reports whether the escaped request path
+// contains a percent-encoded slash or backslash.
+func containsEncodedSeparator(u *url.URL) bool {
+	escaped := strings.ToLower(u.EscapedPath())
+	return strings.Contains(escaped, "%2f") || strings.Contains(escaped, "%5c")
 }
 
 // handleCaddyReload runs the injected Caddy validate then reload commands.
