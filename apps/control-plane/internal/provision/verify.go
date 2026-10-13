@@ -140,6 +140,11 @@ func (a *PostgresAdmin) verify(ctx context.Context, spec Spec) error {
 
 	conn, err := a.dialer.Dial(qctx, spec)
 	if err != nil {
+		// Defense in depth: a dialer that returns a usable connection
+		// alongside an error must still be closed before any DROP.
+		if conn != nil {
+			_ = a.closeVerifier(ctx, conn)
+		}
 		return &stageError{stage: "verify connect", cause: err}
 	}
 

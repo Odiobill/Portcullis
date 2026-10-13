@@ -92,7 +92,7 @@ func (d *verifyDialer) Dial(ctx context.Context, spec Spec) (Conn, error) {
 		return nil, ctx.Err()
 	}
 	if d.err != nil {
-		return nil, d.err
+		return d.conn, d.err
 	}
 	return d.conn, nil
 }
@@ -255,7 +255,11 @@ func TestVerifierFailurePathsCloseAndCompensate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := &fakeExecutor{}
-			admin := NewPostgresAdmin(db, &verifyDialer{conn: tc.conn, err: tc.dialErr})
+			dialer := &verifyDialer{err: tc.dialErr}
+			if tc.conn != nil {
+				dialer.conn = tc.conn
+			}
+			admin := NewPostgresAdmin(db, dialer)
 			err := admin.Provision(context.Background(), validSpec())
 			if err == nil {
 				t.Fatal("failure must be surfaced, never success")
@@ -512,5 +516,25 @@ func TestPgxDialerDropsDifferentHostFallbacks(t *testing.T) {
 		if fb.Host != base.Host || fb.Port != base.Port {
 			t.Errorf("fallback %d targets a different server: %s:%d", i, fb.Host, fb.Port)
 		}
+	}
+}
+
+// TestVerifierClosesConnectionReturnedAlongsideDialError pins the defensive
+// close path: even when a dialer returns a usable connection together with an
+// error, the connection is closed before compensation drops anything.
+func TestVerifierClosesConnectionReturnedAlongsideDialError(t *testing.T) {
+	db := &fakeExecutor{}
+	conn := &verifyConn{user: validSpec().UserName, db: validSpec().DBName}
+	admin := NewPostgresAdmin(db, &verifyDialer{conn: conn, err: errors.New("dial failed after connect")})
+
+	if err := admin.Provision(context.Background(), validSpec()); err == nil {
+		t.Fatal("dial failure must be surfaced")
+	}
+	if !conn.closed {
+		t.Error("connection returned alongside a dial error was not closed")
+	}
+	joined := strings.Join(db.sql, " | ")
+	if !strings.Contains(joined, "DROP DATABASE IF EXISTS") || !strings.Contains(joined, "DROP ROLE IF EXISTS") {
+		t.Errorf("partial database/role not compensated: %s", joined)
 	}
 }
