@@ -1,0 +1,21 @@
+#!/bin/bash
+# Fake date for the backup-sidecar behavior harness.
+#
+# Returns deterministic values for exactly the formats the sidecar scripts
+# use, and logs the TZ each call observed so timezone behavior is testable.
+set -u
+
+printf 'date %s TZ=%s\n' "$*" "${TZ:-unset}" >> "${FAKE_DATE_LOG:-/dev/null}"
+
+case "${1:-}" in
+  +%Y-%m-%d) printf '%s\n' "${FAKE_DATE:-2026-10-13}" ;;
+  +%u) printf '%s\n' "${FAKE_WEEKDAY:-2}" ;;
+  +%d) printf '%s\n' "${FAKE_DOM:-13}" ;;
+  +%M) printf '%s\n' "${FAKE_MIN:-03}" ;;
+  +%H) printf '%s\n' "${FAKE_HOUR:-05}" ;;
+  -Iseconds) printf '%s\n' "${FAKE_ISO:-2026-10-13T05:03:00+02:00}" ;;
+  *)
+    printf 'fake-date: unsupported format %s\n' "$*" >&2
+    exit 2
+    ;;
+esac

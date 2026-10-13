@@ -1,0 +1,22 @@
+#!/bin/bash
+# Fake cp for the backup-sidecar behavior harness.
+#
+# Records the invocation and can be forced to fail when an argument matches
+# FAKE_CP_FAIL_MATCH, which lets tests exercise the weekly/monthly copy
+# failure path. Otherwise delegates to the real cp.
+set -u
+
+printf 'cp %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
+
+if [ -n "${FAKE_CP_FAIL_MATCH:-}" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      *"$FAKE_CP_FAIL_MATCH"*)
+        printf 'fake-cp: forced failure\n' >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
+exec "${FAKE_REAL_CP:?FAKE_REAL_CP not set}" "$@"

@@ -1,0 +1,23 @@
+#!/bin/bash
+# Fake mv for the backup-sidecar behavior harness.
+#
+# Records the invocation and can be forced to fail when an argument matches
+# FAKE_MV_FAIL_MATCH, which lets tests exercise the atomic-publish failure
+# path without making a directory read-only. Otherwise delegates to the real
+# mv (path supplied by the harness).
+set -u
+
+printf 'mv %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
+
+if [ -n "${FAKE_MV_FAIL_MATCH:-}" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      *"$FAKE_MV_FAIL_MATCH"*)
+        printf 'fake-mv: forced failure\n' >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
+
+exec "${FAKE_REAL_MV:?FAKE_REAL_MV not set}" "$@"

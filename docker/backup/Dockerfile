@@ -1,18 +1,22 @@
-# Backup sidecar — Alpine + PostgreSQL client + dcron
-FROM alpine:latest
+# Backup sidecar — PostgreSQL 18 clients + the Portcullis backup scripts.
+#
+# The base image is pinned to postgres:18-alpine so pg_dump/pg_restore/psql
+# always match the PostgreSQL 18 registry server (pg_dump refuses to dump a
+# server newer than its own major version). The postgres Alpine image already
+# provides bash, flock, an /etc/localtime timezone database and the versioned
+# clients; no unversioned postgresql-client is installed.
+FROM postgres:18-alpine
 
-RUN apk add --no-cache \
-    postgresql-client \
-    bash \
-    tzdata
-
-# Set timezone for cron schedule accuracy
+# Set timezone for the daily schedule (kept explicit; BACKUP_TZ can override
+# it at run time).
 ENV TZ=Europe/Rome
 
 WORKDIR /app
 
-COPY backup.sh retention.sh entrypoint.sh ./
-RUN chmod +x backup.sh retention.sh entrypoint.sh
+COPY backup.sh retention.sh entrypoint.sh lib.sh ./
+RUN chmod +x backup.sh retention.sh entrypoint.sh && \
+    bash -n backup.sh retention.sh entrypoint.sh lib.sh && \
+    pg_dump --version && pg_restore --version && psql --version
 
 VOLUME ["/backups"]
 

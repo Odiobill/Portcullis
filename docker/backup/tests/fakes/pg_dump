@@ -1,0 +1,45 @@
+#!/bin/bash
+# Fake pg_dump for the backup-sidecar behavior harness.
+#
+# Never contacts PostgreSQL. Parses -d/-f, records the invocation, and
+# writes a synthetic file so verification/copy stages have something to
+# operate on. FAKE_PGDUMP_* variables control failure, empty output,
+# partial output and per-database failure.
+set -u
+
+printf 'pg_dump %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
+
+db=""
+out=""
+prev=""
+for arg in "$@"; do
+  case "$prev" in
+    -d) db="$arg" ;;
+    -f) out="$arg" ;;
+  esac
+  prev="$arg"
+done
+
+stderr_text="${FAKE_PGDUMP_STDERR:-}"
+exit_code="${FAKE_PGDUMP_EXIT:-0}"
+if [ -n "${FAKE_PGDUMP_FAIL_FOR:-}" ] && [ "$db" = "${FAKE_PGDUMP_FAIL_FOR}" ]; then
+  exit_code=1
+fi
+
+if [ -n "$stderr_text" ]; then
+  printf '%s\n' "$stderr_text" >&2
+fi
+
+if [ "$exit_code" -eq 0 ]; then
+  if [ -n "$out" ]; then
+    if [ "${FAKE_PGDUMP_EMPTY:-0}" = "1" ]; then
+      : > "$out"
+    else
+      printf 'FAKEDUMP database=%s\n' "$db" > "$out"
+    fi
+  fi
+elif [ "${FAKE_PGDUMP_PARTIAL:-0}" = "1" ] && [ -n "$out" ]; then
+  printf 'PARTIAL' > "$out"
+fi
+
+exit "$exit_code"

@@ -1,0 +1,17 @@
+#!/bin/bash
+# Fake psql for the backup-sidecar behavior harness.
+#
+# Never contacts PostgreSQL. Records invocation arguments, then emits the
+# test-controlled result. All behavior is driven by FAKE_* environment
+# variables so no real credential or database is ever touched.
+set -u
+
+printf 'psql %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
+
+if [ -n "${FAKE_PSQL_STDERR:-}" ]; then
+  printf '%s\n' "$FAKE_PSQL_STDERR" >&2
+fi
+if [ -n "${FAKE_PSQL_OUTPUT:-}" ]; then
+  printf '%s\n' "$FAKE_PSQL_OUTPUT"
+fi
+exit "${FAKE_PSQL_EXIT:-0}"

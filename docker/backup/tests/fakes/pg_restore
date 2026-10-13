@@ -1,0 +1,13 @@
+#!/bin/bash
+# Fake pg_restore for the backup-sidecar behavior harness.
+#
+# Never reads a real archive; just records the invocation and returns the
+# test-selected exit status.
+set -u
+
+printf 'pg_restore %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
+
+if [ -n "${FAKE_PGRESTORE_STDERR:-}" ]; then
+  printf '%s\n' "$FAKE_PGRESTORE_STDERR" >&2
+fi
+exit "${FAKE_PGRESTORE_EXIT:-0}"
