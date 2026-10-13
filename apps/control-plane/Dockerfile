@@ -8,7 +8,9 @@
 #      Caddy with the matching caddy-dns plugin via xcaddy so that
 #      validate/reload of the root Caddyfile can expand DNS-01 TLS snippets
 #      (module must be registered in the same binary that runs validate).
-#      When it is empty, the stock builder Caddy binary is used as fallback.
+#      When it is empty, the unmodified stock Caddy binary is taken from the
+#      official caddy:alpine runtime stage: caddy:builder is a toolchain
+#      image with no Caddy binary to copy.
 #
 # Runtime stage: the postgres:18-alpine image provides a pg_dump client that
 # is version-matched with the PostgreSQL 18 registry database (pg_dump
@@ -27,9 +29,15 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/control-plane .
 
+FROM caddy:alpine AS caddy-stock
+
 FROM caddy:builder AS caddy-builder
 ARG CADDY_DNS_PROVIDER
 WORKDIR /build
+# Stock fallback first: caddy:builder ships no Caddy binary, so the official
+# caddy:alpine runtime stage is the only valid stock source. A configured
+# provider overwrites /tmp/caddy with the xcaddy-compiled binary below.
+COPY --from=caddy-stock /usr/bin/caddy /tmp/caddy
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     if [ -n "${CADDY_DNS_PROVIDER}" ]; then \
@@ -38,8 +46,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         --with github.com/caddy-dns/${CADDY_DNS_PROVIDER} \
         --output /tmp/caddy; \
     else \
-      echo "→ No DNS provider set — copying stock Caddy binary"; \
-      cp /usr/bin/caddy /tmp/caddy; \
+      echo "→ No DNS provider set — using stock Caddy binary from caddy:alpine"; \
     fi
 
 FROM postgres:18-alpine

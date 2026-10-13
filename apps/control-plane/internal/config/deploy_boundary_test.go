@@ -206,8 +206,14 @@ func TestControlPlaneDockerfileDNS01ProviderBuild(t *testing.T) {
 		!strings.Contains(dockerfile, "xcaddy build --with github.com/caddy-dns/${CADDY_DNS_PROVIDER}") {
 		t.Error("the builder stage must conditionally run xcaddy build --with github.com/caddy-dns/${CADDY_DNS_PROVIDER}")
 	}
-	if !strings.Contains(dockerfile, "cp /usr/bin/caddy /tmp/caddy") {
-		t.Error("an empty provider must fall back to the stock builder Caddy binary")
+	if !regexp.MustCompile(`(?m)^FROM caddy:alpine AS caddy-stock\s*$`).MatchString(dockerfile) {
+		t.Error("the empty-provider fallback needs an explicit official caddy:alpine stage as the stock binary source")
+	}
+	if !regexp.MustCompile(`(?m)^COPY --from=caddy-stock /usr/bin/caddy /tmp/caddy\s*$`).MatchString(dockerfile) {
+		t.Error("the empty-provider branch must stage the stock Caddy binary from the caddy:alpine stage")
+	}
+	if strings.Contains(dockerfile, "cp /usr/bin/caddy /tmp/caddy") {
+		t.Error("caddy:builder has no Caddy binary, so the stock branch must never cp /usr/bin/caddy from it")
 	}
 	if !regexp.MustCompile(`COPY --from=caddy-builder /tmp/caddy /usr/sbin/caddy`).MatchString(dockerfile) {
 		t.Error("the selected Caddy binary must be copied to /usr/sbin/caddy (PATH-resolved Alpine location), never /usr/bin/caddy")
@@ -221,5 +227,40 @@ func TestControlPlaneDockerfileDNS01ProviderBuild(t *testing.T) {
 	}
 	if !strings.Contains(dockerfile, "caddy version") || !strings.Contains(dockerfile, "pg_dump --version") {
 		t.Error("image-build checks for caddy version and pg_dump --version must remain")
+	}
+}
+
+// TestGatewayDockerfileDNS01ProviderBuild pins the gateway image contract:
+// an explicit official caddy:alpine stage supplies the stock binary for an
+// empty provider (caddy:builder has no Caddy binary to copy), a non-empty
+// provider still recompiles via xcaddy, and the selected binary lands at the
+// gateway's PATH-resolved /usr/bin/caddy.
+func TestGatewayDockerfileDNS01ProviderBuild(t *testing.T) {
+	dockerfile := deployBoundary(t, filepath.Join("docker", "caddy", "Dockerfile"))
+
+	if !regexp.MustCompile(`(?m)^FROM caddy:builder AS builder\s*$`).MatchString(dockerfile) {
+		t.Error("the gateway Dockerfile must keep the caddy:builder stage")
+	}
+	if !regexp.MustCompile(`(?m)^ARG CADDY_DNS_PROVIDER\s*$`).MatchString(dockerfile) {
+		t.Error("the gateway builder stage must accept ARG CADDY_DNS_PROVIDER")
+	}
+	if !strings.Contains(dockerfile, "xcaddy build \\\n        --with github.com/caddy-dns/${CADDY_DNS_PROVIDER}") &&
+		!strings.Contains(dockerfile, "xcaddy build --with github.com/caddy-dns/${CADDY_DNS_PROVIDER}") {
+		t.Error("the gateway builder stage must conditionally run xcaddy build --with github.com/caddy-dns/${CADDY_DNS_PROVIDER}")
+	}
+	if !regexp.MustCompile(`(?m)^FROM caddy:alpine AS caddy-stock\s*$`).MatchString(dockerfile) {
+		t.Error("the empty-provider fallback needs an explicit official caddy:alpine stage as the stock binary source")
+	}
+	if !regexp.MustCompile(`(?m)^COPY --from=caddy-stock /usr/bin/caddy /tmp/caddy\s*$`).MatchString(dockerfile) {
+		t.Error("the empty-provider branch must stage the stock Caddy binary from the caddy:alpine stage")
+	}
+	if strings.Contains(dockerfile, "cp /usr/bin/caddy /tmp/caddy") {
+		t.Error("caddy:builder has no Caddy binary, so the stock branch must never cp /usr/bin/caddy from it")
+	}
+	if !regexp.MustCompile(`(?m)^COPY --from=builder /tmp/caddy /usr/bin/caddy\s*$`).MatchString(dockerfile) {
+		t.Error("the selected Caddy binary must be copied to the gateway's PATH-resolved /usr/bin/caddy")
+	}
+	if !strings.Contains(dockerfile, "RUN caddy version") {
+		t.Error("the gateway image build must still verify `caddy version`")
 	}
 }
