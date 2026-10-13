@@ -181,6 +181,7 @@ services:
       - PGPASSWORD=${DB_PASSWORD}
       - MANAGER_DB=${DB_NAME}
       - BACKUP_SCHEDULE=${BACKUP_SCHEDULE:-0 3 * * *}
+      - BACKUP_TZ=${BACKUP_TZ:-Europe/Rome}
       - RETENTION_DAILY=${BACKUP_RETENTION_DAILY:-7}
       - RETENTION_WEEKLY=${BACKUP_RETENTION_WEEKLY:-4}
       - RETENTION_MONTHLY=${BACKUP_RETENTION_MONTHLY:-3}
@@ -188,8 +189,11 @@ services:
       - backup_data:/backups
     networks:
       - db_network
-    env_file:
-      - .env
+    depends_on:
+      portcullis_db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     logging:
       driver: "json-file"
       options:
