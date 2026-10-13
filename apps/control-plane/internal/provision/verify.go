@@ -73,7 +73,8 @@ func (e *stageError) Unwrap() error { return e.cause }
 // password; host, port, TLS settings and same-endpoint fallbacks (for
 // example the default sslmode=prefer route) are preserved.
 type PgxDialer struct {
-	base *pgx.ConnConfig
+	base    *pgx.ConnConfig
+	connect func(context.Context, *pgx.ConnConfig) (*pgx.Conn, error)
 }
 
 // NewPgxDialer builds a verifier dialer over a trusted, already-parsed
@@ -86,12 +87,19 @@ func NewPgxDialer(base *pgx.ConnConfig) (*PgxDialer, error) {
 	if base.Host == "" || base.Port == 0 {
 		return nil, errors.New("provision: verification requires a trusted endpoint host and port")
 	}
-	return &PgxDialer{base: base.Copy()}, nil
+	return &PgxDialer{base: base.Copy(), connect: pgx.ConnectConfig}, nil
 }
 
 // Dial opens a fresh connection for exactly the generated spec.
 func (d *PgxDialer) Dial(ctx context.Context, spec Spec) (Conn, error) {
-	return pgx.ConnectConfig(ctx, d.deriveConfig(spec))
+	conn, err := d.connect(ctx, d.deriveConfig(spec))
+	// Converting a nil *pgx.Conn directly to Conn produces a non-nil
+	// interface. Preserve a true nil on driver failure so the defensive
+	// close path never dereferences a nil pointer.
+	if conn == nil {
+		return nil, err
+	}
+	return conn, err
 }
 
 // deriveConfig clones the trusted endpoint/transport policy and replaces
@@ -148,6 +156,9 @@ func (a *PostgresAdmin) verify(ctx context.Context, spec Spec) error {
 		return &stageError{stage: "verify connect", cause: err}
 	}
 
+	if conn == nil {
+		return &stageError{stage: "verify connect", cause: ErrVerificationFailed}
+	}
 	verifyErr := a.checkIdentity(qctx, conn, spec)
 	closeErr := a.closeVerifier(ctx, conn)
 	switch {
@@ -166,6 +177,9 @@ func (a *PostgresAdmin) verify(ctx context.Context, spec Spec) error {
 // and rejects any connection whose authenticated identity is not exactly the
 // generated database/user.
 func (a *PostgresAdmin) checkIdentity(ctx context.Context, conn Conn, spec Spec) error {
+	if err := ctx.Err(); err != nil {
+		return &stageError{stage: "verify context", cause: err}
+	}
 	var user, database string
 	if err := conn.QueryRow(ctx, identityQuery).Scan(&user, &database); err != nil {
 		return &stageError{stage: "verify identity query", cause: err}
@@ -173,6 +187,9 @@ func (a *PostgresAdmin) checkIdentity(ctx context.Context, conn Conn, spec Spec)
 	var one int
 	if err := conn.QueryRow(ctx, connectivityQuery).Scan(&one); err != nil {
 		return &stageError{stage: "verify connectivity query", cause: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return &stageError{stage: "verify context", cause: err}
 	}
 	if user != spec.UserName || database != spec.DBName {
 		return &stageError{stage: "verify identity", cause: ErrIdentityMismatch}
