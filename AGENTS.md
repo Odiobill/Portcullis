@@ -34,8 +34,11 @@ services behind Caddy. The single accepted architecture is:
 - Generated Caddyfiles (`sites/generated/`) are written only by the control
   plane via the rollback-safe store; operator files (`sites/manual/`) are
   mounted read-only into the control plane and are never touched by it.
-- Backups and Caddy logs are consumed read-only; nothing in the repository
-  creates, deletes, restores, or retains backups.
+- Backups are consumed read-only by the control plane: it never creates,
+  deletes, restores, or retains them. The optional `backup` sidecar
+  (`docker/backup`, `--profile backup`) is the only component that creates
+  and retains scheduled archives, and it never restores one. Caddy logs are
+  likewise consumed read-only.
 - On-demand dumps are session+CSRF-authenticated dashboard actions streaming
   fixed-argument `pg_dump -Fc`; there is no bearer-token endpoint and no
   credential ever appears in process arguments.
