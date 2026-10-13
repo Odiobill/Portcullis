@@ -22,6 +22,10 @@ type fakeServiceRepo struct {
 	updateErrOnCall int
 
 	createErr, updateErr, deleteErr, getErr, listErr error
+
+	// deleteCtxErr records the context error observed by the last Delete,
+	// so compensation-cancellation behavior is observable.
+	deleteCtxErr error
 }
 
 func newFakeServiceRepo() *fakeServiceRepo {
@@ -54,7 +58,8 @@ func (f *fakeServiceRepo) Update(_ context.Context, s Service) error {
 	return nil
 }
 
-func (f *fakeServiceRepo) Delete(_ context.Context, id string) error {
+func (f *fakeServiceRepo) Delete(ctx context.Context, id string) error {
+	f.deleteCtxErr = ctx.Err()
 	f.calls = append(f.calls, "delete:"+id)
 	if f.deleteErr != nil {
 		return f.deleteErr

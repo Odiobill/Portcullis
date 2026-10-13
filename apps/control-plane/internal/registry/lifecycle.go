@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"portcullis/control-plane/internal/provision"
 )
+
+// defaultCompensationTimeout bounds the independent registry/Caddy
+// compensation context used after a provisioning failure.
+const defaultCompensationTimeout = 10 * time.Second
 
 // CompensationError reports an operation failure whose compensation also
 // failed. It is always distinct from the plain operation error and must
@@ -68,6 +73,9 @@ type Lifecycle struct {
 	// Provisioner, when set, enables opt-in project database provisioning
 	// during creation.
 	Provisioner Provisioner
+	// CompensationTimeout bounds the independent compensation context used
+	// after a provisioning failure; zero selects the default.
+	CompensationTimeout time.Duration
 }
 
 // NewLifecycle returns a Lifecycle. newID must generate opaque, unique
@@ -243,8 +251,12 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 	}
 	spec := provision.Spec{DBName: dbName, UserName: dbUser, Password: password}
 	if perr := l.Provisioner.Provision(ctx, spec); perr != nil {
-		// Registry/Caddy compensation via the accepted delete path.
-		delErr := l.deleteUnchecked(ctx, prepared, prepared.ID)
+		// Registry/Caddy compensation via the accepted delete path. It gets
+		// its own bounded context so a canceled request or verification
+		// context cannot suppress the cleanup.
+		cctx, cancel := l.compensationContext(ctx)
+		delErr := l.deleteUnchecked(cctx, prepared, prepared.ID)
+		cancel()
 		var cleanup *provision.CleanupError
 		isCleanupFailure := errors.As(perr, &cleanup)
 
@@ -279,8 +291,21 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 // the accepted lifecycle delete path, surfacing failed compensation
 // distinctly.
 func (l *Lifecycle) compensateProvisionedCreate(ctx context.Context, prepared Service, primary error) error {
-	if err := l.deleteUnchecked(ctx, prepared, prepared.ID); err != nil {
+	cctx, cancel := l.compensationContext(ctx)
+	defer cancel()
+	if err := l.deleteUnchecked(cctx, prepared, prepared.ID); err != nil {
 		return &CompensationError{Operation: "create-provision", Primary: primary, Compensate: err}
 	}
 	return primary
+}
+
+// compensationContext returns an independent, bounded context for
+// provisioning compensation. context.WithoutCancel detaches it from request
+// or verification cancellation, while the timeout keeps the cleanup bounded.
+func (l *Lifecycle) compensationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	timeout := l.CompensationTimeout
+	if timeout <= 0 {
+		timeout = defaultCompensationTimeout
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }

@@ -3,12 +3,15 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"portcullis/control-plane/internal/provision"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // fakeProvisioner records specs and can fail.
@@ -16,11 +19,22 @@ type fakeProvisioner struct {
 	specs []provision.Spec
 	calls int
 	err   error
+	// onProvision runs inside Provision before the injected error is
+	// returned; used to cancel the request context mid-flight.
+	onProvision func(context.Context)
+	// errFn, when set, derives the injected error from the generated spec.
+	errFn func(provision.Spec) error
 }
 
-func (f *fakeProvisioner) Provision(_ context.Context, spec provision.Spec) error {
+func (f *fakeProvisioner) Provision(ctx context.Context, spec provision.Spec) error {
 	f.calls++
 	f.specs = append(f.specs, spec)
+	if f.onProvision != nil {
+		f.onProvision(ctx)
+	}
+	if f.errFn != nil {
+		return f.errFn(spec)
+	}
 	return f.err
 }
 
@@ -344,5 +358,116 @@ func TestEditPreservesProvisioningMetadata(t *testing.T) {
 	}
 	if _, ok := f.repo.services[created.ID]; !ok {
 		t.Error("record deleted despite fail-closed guard")
+	}
+}
+
+// TestProvisioningCompensationUsesIndependentContextWhenRequestCanceled pins
+// that registry/Caddy compensation after a failed verification runs under an
+// independent bounded context: a canceled request context must not turn a
+// recoverable provisioning failure into a failed compensation.
+func TestProvisioningCompensationUsesIndependentContextWhenRequestCanceled(t *testing.T) {
+	f := newProvisionFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.prov.err = errors.New("generated-credential verification failed")
+	f.prov.onProvision = func(context.Context) { cancel() }
+
+	_, _, err := f.lc.CreateProvisioned(ctx, lcProxyService("ignored"))
+	if err == nil {
+		t.Fatal("provisioning failure must be surfaced")
+	}
+	if isCompensationError(err) {
+		t.Fatalf("live-context compensation must succeed, got %v", err)
+	}
+	if f.repo.deleteCtxErr != nil {
+		t.Errorf("registry compensation ran under a canceled context: %v", f.repo.deleteCtxErr)
+	}
+	if len(f.repo.services) != 0 {
+		t.Errorf("record not compensated: %v", f.repo.services)
+	}
+	entries, _ := os.ReadDir(f.genDir)
+	if len(entries) != 0 {
+		t.Errorf("generated files not compensated: %v", entries)
+	}
+}
+
+// sqlEchoExecutor is an adversarial administrator executor: it echoes the
+// generated CREATE ROLE statement (which contains the password) in its
+// errors, so any missing redaction is observable.
+type sqlEchoExecutor struct {
+	roleStmt   string
+	statements []string
+	failOn     map[int]error
+}
+
+func (e *sqlEchoExecutor) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	e.statements = append(e.statements, sql)
+	if strings.Contains(sql, "LOGIN PASSWORD '") {
+		e.roleStmt = sql
+	}
+	if err := e.failOn[len(e.statements)]; err != nil {
+		return pgconn.CommandTag{}, fmt.Errorf("%w; while running: %s", err, e.roleStmt)
+	}
+	return pgconn.NewCommandTag("CREATE 1"), nil
+}
+
+// echoDialer always fails with a DSN-bearing error that includes the
+// generated password.
+type echoDialer struct {
+	password string
+}
+
+func (d *echoDialer) Dial(_ context.Context, spec provision.Spec) (provision.Conn, error) {
+	d.password = spec.Password
+	return nil, fmt.Errorf("dial failed: postgres://portcullis_abc123_u:%s@portcullis_db:5432/portcullis_abc123", spec.Password)
+}
+
+// TestCombinedProvisioningCompensationErrorIsSecretFree pins that a
+// *CompensationError combining a provisioner CleanupError and a failed
+// registry/Caddy compensation never carries the generated password, a DSN or
+// full SQL, while still matching ErrCompensationFailed and preserving the
+// provisioner cleanup error for manual inspection.
+func TestCombinedProvisioningCompensationErrorIsSecretFree(t *testing.T) {
+	f := newProvisionFixture(t)
+
+	executor := &sqlEchoExecutor{failOn: map[int]error{
+		5: errors.New("drop role rejected"),
+	}}
+	dialer := &echoDialer{}
+	f.lc.Provisioner = provision.NewPostgresAdmin(executor, dialer)
+
+	// Fail the registry/Caddy compensation so the combined error surfaces.
+	f.repo.deleteErr = errors.New("registry delete failed")
+	f.op.validateErr = errValidate
+	f.op.validateErrFrom = 5
+
+	_, _, err := f.lc.CreateProvisioned(context.Background(), lcProxyService("ignored"))
+	var comp *CompensationError
+	if !errors.As(err, &comp) {
+		t.Fatalf("want *CompensationError, got %v", err)
+	}
+	if !errors.Is(err, ErrCompensationFailed) {
+		t.Errorf("err must match ErrCompensationFailed, got %v", err)
+	}
+	var cleanup *provision.CleanupError
+	if !errors.As(err, &cleanup) {
+		t.Errorf("provisioner cleanup failure not preserved: %v", err)
+	}
+	if dialer.password == "" {
+		t.Fatal("dialer never received the generated password")
+	}
+	// The administrator executor echoed the generated CREATE ROLE statement
+	// in its cleanup failure; assert that password is that value too.
+	if !strings.Contains(executor.roleStmt, dialer.password) {
+		t.Fatal("adversarial executor did not observe the generated password")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, dialer.password) {
+		t.Errorf("combined error leaked the generated password: %q", msg)
+	}
+	if strings.Contains(msg, "postgres://") || strings.Contains(msg, "LOGIN PASSWORD") {
+		t.Errorf("combined error leaked a DSN or full SQL: %q", msg)
+	}
+	if !strings.Contains(msg, "manual inspection") {
+		t.Errorf("combined error must demand manual inspection: %q", msg)
 	}
 }
