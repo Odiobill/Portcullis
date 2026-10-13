@@ -155,10 +155,13 @@ func (b *Browser) List() ([]File, error) {
 		if validDBName(name) {
 			dbf, derr := openDatabaseDir(root, name)
 			if derr != nil {
-				// A symlink, regular file, or other non-directory that
-				// happens to look like a database name is skipped, never
-				// followed.
-				continue
+				if rejectedEntry(derr) {
+					// Symlinks, non-directories and vanished entries are
+					// not artifacts. Actual access/I/O errors must not turn
+					// an inaccessible store into an empty inventory.
+					continue
+				}
+				return nil, fmt.Errorf("%w", ErrStoreUnavailable)
 			}
 			databases++
 			if databases > MaxDatabases {
@@ -174,7 +177,10 @@ func (b *Browser) List() ([]File, error) {
 		} else if isLegacyArtifactName(name) {
 			meta, merr := statRegularAt(root, name)
 			if merr != nil {
-				continue
+				if rejectedEntry(merr) {
+					continue
+				}
+				return nil, fmt.Errorf("%w", ErrStoreUnavailable)
 			}
 			out = append(out, File{Name: name, Size: meta.Size(), ModTime: meta.ModTime()})
 			rootArtifacts++
@@ -205,7 +211,10 @@ func (b *Browser) listDatabase(dir *os.File, db string) ([]File, error) {
 		}
 		meta, merr := statRegularAt(dir, name)
 		if merr != nil {
-			continue
+			if rejectedEntry(merr) {
+				continue
+			}
+			return nil, fmt.Errorf("%w", ErrStoreUnavailable)
 		}
 		out = append(out, File{Database: db, Name: name, Size: meta.Size(), ModTime: meta.ModTime()})
 		if len(out) > MaxArtifactsPerDatabase {
@@ -384,6 +393,13 @@ func statRegularAt(dir *os.File, name string) (os.FileInfo, error) {
 		return nil, syscall.EINVAL
 	}
 	return info, nil
+}
+
+// rejectedEntry identifies normal non-artifact/race outcomes; permission,
+// descriptor-exhaustion, and other I/O failures are not empty-store evidence.
+func rejectedEntry(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EINVAL)
 }
 
 // openArtifactForDownload opens and verifies one regular artifact relative
