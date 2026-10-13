@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -18,11 +19,23 @@ type fakeExecutor struct {
 	// failOn maps 1-based Exec call indexes to specific errors.
 	failOn map[int]error
 	calls  int
+	// events, when set, records each statement as "exec:<kind>".
+	events *[]string
+	// ctxErrs records ctx.Err() observed by each Exec call.
+	ctxErrs []error
+	// ctxDeadlines records the bounded deadline observed by each Exec call.
+	ctxDeadlines []time.Time
 }
 
-func (f *fakeExecutor) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+func (f *fakeExecutor) Exec(ctx context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	f.calls++
 	f.sql = append(f.sql, sql)
+	f.ctxErrs = append(f.ctxErrs, ctx.Err())
+	deadline, _ := ctx.Deadline()
+	f.ctxDeadlines = append(f.ctxDeadlines, deadline)
+	if f.events != nil {
+		*f.events = append(*f.events, "exec:"+stmtKind(sql))
+	}
 	if err := f.failOn[f.calls]; err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -121,7 +134,7 @@ func TestSpecValidateRejectsInjectionAndUnsafeIdentifiers(t *testing.T) {
 
 func TestProvisionRunsStatementsInOrderWithQuotedIdentifiers(t *testing.T) {
 	db := &fakeExecutor{}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	spec := validSpec()
 
 	if err := admin.Provision(context.Background(), spec); err != nil {
@@ -144,7 +157,7 @@ func TestProvisionRunsStatementsInOrderWithQuotedIdentifiers(t *testing.T) {
 
 func TestProvisionPasswordBoundNotConcatenatedFromInput(t *testing.T) {
 	db := &fakeExecutor{}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	spec := validSpec()
 	if err := admin.Provision(context.Background(), spec); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -161,7 +174,7 @@ func TestProvisionPasswordBoundNotConcatenatedFromInput(t *testing.T) {
 
 func TestProvisionRejectsInvalidSpecBeforeSQL(t *testing.T) {
 	db := &fakeExecutor{}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	spec := validSpec()
 	spec.UserName = `evil"; DROP ROLE x`
 	if err := admin.Provision(context.Background(), spec); err == nil {
@@ -175,7 +188,7 @@ func TestProvisionRejectsInvalidSpecBeforeSQL(t *testing.T) {
 func TestProvisionFailureNeverContainsPassword(t *testing.T) {
 	boom := errors.New("permission denied")
 	db := &fakeExecutor{execErr: boom, errOnCall: 2} // role created, database fails
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	spec := validSpec()
 
 	err := admin.Provision(context.Background(), spec)
@@ -193,7 +206,7 @@ func TestProvisionFailureNeverContainsPassword(t *testing.T) {
 
 func TestProvisionGrantFailureCleansUpDatabaseAndRole(t *testing.T) {
 	db := &fakeExecutor{execErr: errors.New("grant failed"), errOnCall: 3}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	err := admin.Provision(context.Background(), validSpec())
 	if err == nil {
 		t.Fatal("grant failure must be surfaced")
@@ -214,7 +227,7 @@ func TestCleanupFailureIsSurfacedDistinctly(t *testing.T) {
 		2: errDatabaseCreate,
 		3: errors.New("drop role failed"),
 	}}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	spec := validSpec()
 
 	err := admin.Provision(context.Background(), spec)
@@ -248,7 +261,7 @@ func TestGrantCleanupFailureSurfacesBothFailures(t *testing.T) {
 		4: errors.New("drop database failed"),
 		5: errors.New("drop role failed"),
 	}}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	err := admin.Provision(context.Background(), validSpec())
 	var cerr *CleanupError
 	if !errors.As(err, &cerr) {
@@ -266,7 +279,7 @@ func TestGrantCleanupFailureSurfacesBothFailures(t *testing.T) {
 // the plain primary error (no false compensation signal).
 func TestCleanupSuccessReturnsPlainPrimary(t *testing.T) {
 	db := &fakeExecutor{execErr: errDatabaseCreate, errOnCall: 2}
-	admin := NewPostgresAdmin(db)
+	admin := NewPostgresAdmin(db, okDialer())
 	err := admin.Provision(context.Background(), validSpec())
 	var cerr *CleanupError
 	if errors.As(err, &cerr) {

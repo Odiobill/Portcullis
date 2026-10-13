@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -115,11 +116,27 @@ type Executor interface {
 // PostgresAdmin is the PostgreSQL provisioning implementation.
 type PostgresAdmin struct {
 	db Executor
+	// dialer opens the fresh generated-credential verification connection.
+	// A nil dialer makes Provision fail closed before any object creation.
+	dialer Dialer
+	// Bounded budgets for verification, verifier close and independent
+	// database/role compensation.
+	verifyTimeout  time.Duration
+	closeTimeout   time.Duration
+	cleanupTimeout time.Duration
 }
 
-// NewPostgresAdmin returns an administrator over the injected executor.
-func NewPostgresAdmin(db Executor) *PostgresAdmin {
-	return &PostgresAdmin{db: db}
+// NewPostgresAdmin returns an administrator over the injected executor and
+// generated-credential verifier dialer. Provision fails closed before any
+// object creation when dialer is nil.
+func NewPostgresAdmin(db Executor, dialer Dialer) *PostgresAdmin {
+	return &PostgresAdmin{
+		db:             db,
+		dialer:         dialer,
+		verifyTimeout:  defaultVerifyTimeout,
+		closeTimeout:   defaultCloseTimeout,
+		cleanupTimeout: defaultCleanupTimeout,
+	}
 }
 
 // quoteIdent renders a strictly validated identifier as a quoted SQL
@@ -163,6 +180,11 @@ func (a *PostgresAdmin) Provision(ctx context.Context, spec Spec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
+	// A generated credential may never be created without a fresh
+	// verification boundary: fail closed before any object exists.
+	if a.dialer == nil {
+		return &stageError{stage: "verify", cause: ErrVerifierUnavailable}
+	}
 
 	createRole := fmt.Sprintf(`CREATE ROLE %s LOGIN PASSWORD %s`,
 		quoteIdent(spec.UserName), escapePassword(spec.Password))
@@ -172,14 +194,24 @@ func (a *PostgresAdmin) Provision(ctx context.Context, spec Spec) error {
 		quoteIdent(spec.DBName), quoteIdent(spec.UserName))
 
 	if _, err := a.db.Exec(ctx, createRole); err != nil {
-		return fmt.Errorf("provision: create role: %w", err)
+		return &stageError{stage: "create role", cause: err}
 	}
 	if _, err := a.db.Exec(ctx, createDB); err != nil {
-		return a.cleanup(ctx, err,
+		return a.compensate(ctx, &stageError{stage: "create database", cause: err},
 			fmt.Sprintf(`DROP ROLE IF EXISTS %s`, quoteIdent(spec.UserName)))
 	}
 	if _, err := a.db.Exec(ctx, grant); err != nil {
-		return a.cleanup(ctx, err,
+		return a.compensate(ctx, &stageError{stage: "grant database privileges", cause: err},
+			fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, quoteIdent(spec.DBName)),
+			fmt.Sprintf(`DROP ROLE IF EXISTS %s`, quoteIdent(spec.UserName)))
+	}
+	// Verify the generated credential through a fresh connection before
+	// reporting success. A verification failure compensates the
+	// provisioner's own just-created database and role under an
+	// independent bounded context, even when the request context was
+	// canceled.
+	if err := a.verify(ctx, spec); err != nil {
+		return a.compensate(ctx, err,
 			fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, quoteIdent(spec.DBName)),
 			fmt.Sprintf(`DROP ROLE IF EXISTS %s`, quoteIdent(spec.UserName)))
 	}
@@ -187,14 +219,15 @@ func (a *PostgresAdmin) Provision(ctx context.Context, spec Spec) error {
 }
 
 // cleanup best-effort executes the compensating statements. When every
-// cleanup succeeds the plain primary error is returned; any cleanup
-// failure yields a *CleanupError so the failed compensation cannot be
-// silently downgraded. Statements contain no credentials.
+// cleanup succeeds the plain primary error is returned; any cleanup failure
+// yields a *CleanupError so the failed compensation cannot be silently
+// downgraded. Every failure is a redacted stageError: statements contain no
+// credentials and no raw SQL, DSN or password can reach a log.
 func (a *PostgresAdmin) cleanup(ctx context.Context, primary error, statements ...string) error {
 	var failures []error
 	for _, stmt := range statements {
 		if _, err := a.db.Exec(ctx, stmt); err != nil {
-			failures = append(failures, fmt.Errorf("cleanup %q: %w", stmtKind(stmt), err))
+			failures = append(failures, &stageError{stage: "cleanup " + stmtKind(stmt), cause: err})
 		}
 	}
 	if len(failures) == 0 {
