@@ -59,7 +59,7 @@ begin_case() {
   unset FAKE_PSQL_OUTPUT FAKE_PSQL_EXIT FAKE_PSQL_STDERR \
     FAKE_PGDUMP_EXIT FAKE_PGDUMP_STDERR FAKE_PGDUMP_FAIL_FOR FAKE_PGDUMP_EMPTY FAKE_PGDUMP_PARTIAL \
     FAKE_PGRESTORE_EXIT FAKE_PGRESTORE_STDERR \
-    FAKE_MV_FAIL_MATCH FAKE_CP_FAIL_MATCH \
+    FAKE_MV_FAIL_MATCH FAKE_CP_FAIL_MATCH FAKE_MV_BARRIER \
     FAKE_DATE FAKE_WEEKDAY FAKE_DOM FAKE_MIN FAKE_HOUR FAKE_ISO \
     BACKUP_SCHEDULE BACKUP_TZ
   unset TZ
@@ -109,7 +109,7 @@ case_zero_services_dumps_registry() {
   capture run_backup
   expect_rc 0
   expect_file "$BACKUP_DIR/portcullis/2026-10-13.dump"
-  expect_grep "$ARGS_LOG" "pg_dump -Fc -d portcullis"
+  expect_grep "$ARGS_LOG" "pg_dump -w -Fc -d portcullis"
   expect_grep "$ARGS_LOG" "pg_restore --list"
   expect_grep "$DATE_LOG" "date +%Y-%m-%d"
   pass_case
@@ -123,7 +123,8 @@ case_discovery_flags() {
   export FAKE_PSQL_OUTPUT=""
   capture run_backup
   expect_rc 0
-  expect_grep "$ARGS_LOG" "-X"
+  expect_grep "$ARGS_LOG" "psql -w -X"
+  expect_grep "$ARGS_LOG" "pg_dump -w -Fc"
   expect_grep "$ARGS_LOG" "ON_ERROR_STOP=1"
   expect_grep "$ARGS_LOG" "-t -A"
   pass_case
@@ -152,8 +153,8 @@ case_dedup_targets() {
   export FAKE_PSQL_OUTPUT=$'appdb\nappdb\nportcullis'
   capture run_backup
   expect_rc 0
-  [ "$(count_lines 'pg_dump -Fc -d appdb' "$ARGS_LOG")" = "1" ] || fail "appdb must be dumped exactly once"
-  [ "$(count_lines 'pg_dump -Fc -d portcullis' "$ARGS_LOG")" = "1" ] || fail "registry must be dumped exactly once"
+  [ "$(count_lines 'pg_dump -w -Fc -d appdb' "$ARGS_LOG")" = "1" ] || fail "appdb must be dumped exactly once"
+  [ "$(count_lines 'pg_dump -w -Fc -d portcullis' "$ARGS_LOG")" = "1" ] || fail "registry must be dumped exactly once"
   expect_file "$BACKUP_DIR/appdb/2026-10-13.dump"
   expect_file "$BACKUP_DIR/portcullis/2026-10-13.dump"
   pass_case
@@ -185,6 +186,7 @@ case_dump_failure_fails_run() {
   expect_absent "$BACKUP_DIR/appdb/2026-10-13.dump"
   expect_file "$BACKUP_DIR/otherdb/2026-10-13.dump"
   expect_str_absent "$LAST_OUT" "COMPLETED"
+  case "$LAST_OUT" in *"target appdb: dump stage failed"*) : ;; *) fail "failure must identify the validated target and stage" ;; esac
   [ "$(attempt_status)" = "failed" ] || fail "attempt metadata must record the failure"
   pass_case
 }
@@ -514,7 +516,7 @@ case_config_relative_backup_dir() {
 case_scheduler_rejects_unsupported_syntax() {
   begin_case "scheduler_rejects_unsupported_syntax"
   local expr
-  for expr in "*/5 * * * *" "0 3 * * 1" "0 3 * *" "0 3 * * * extra" "60 3 * * *" "0 24 * * *" "0 3 1 * *" "x 3 * * *"; do
+  for expr in "*/5 * * * *" "0 3 * * 1" "0 3 * *" "0 3 * * * extra" "60 3 * * *" "0 24 * * *" "0 3 1 * *" "x 3 * * *" $'0 3 * * *\nignored' $'0 3 * * *\r'; do
     : > "$ARGS_LOG"
     export BACKUP_SCHEDULE="$expr"
     capture run_entrypoint --tick
@@ -617,10 +619,103 @@ case_entrypoint_loop_starts() {
   export FAKE_MIN=04 FAKE_HOUR=05
   LAST_OUT="$(timeout 2 env "PATH=$SANDBOX/bin:$ORIGINAL_PATH" bash "$SCRIPTS_DIR/entrypoint.sh" 2>&1)"
   LAST_RC=$?
-  [ "$LAST_RC" -eq 124 ] || fail "the loop must keep running until terminated (got $LAST_RC)"
+  # GNU timeout returns 124; the runtime's BusyBox timeout returns 143
+  # after its deterministic SIGTERM. Neither is a scheduler failure.
+  case "$LAST_RC" in 124|143) : ;; *) fail "the loop must keep running until terminated (got $LAST_RC)" ;; esac
   expect_str_absent "$LAST_OUT" "ERROR"
   case "$LAST_OUT" in *"scheduler started"*) : ;; *) fail "the loop must announce that it started";; esac
   expect_no_tool "pg_dump"
+  pass_case
+}
+
+# Lead review regressions: private store boundaries and truthful status.
+case_private_metadata_symlinks_refused() {
+  begin_case "private_metadata_symlinks_refused"
+  mkdir -p "$SANDBOX/outside"
+  chmod 755 "$SANDBOX/outside"
+  ln -s "$SANDBOX/outside" "$BACKUP_DIR/.portcullis"
+  capture run_backup
+  expect_rc_nonzero
+  expect_no_tool "psql"
+  [ "$(stat -c %a "$SANDBOX/outside")" = 755 ] || fail "outside permissions changed"
+  expect_empty_dir "$SANDBOX/outside"
+  capture run_entrypoint --tick
+  expect_rc_nonzero
+  expect_empty_dir "$SANDBOX/outside"
+  pass_case
+}
+
+case_private_staging_symlink_refused() {
+  begin_case "private_staging_symlink_refused"
+  mkdir -p "$SANDBOX/outside" "$BACKUP_DIR/.portcullis"
+  ln -s "$SANDBOX/outside" "$BACKUP_DIR/.portcullis/staging"
+  capture run_backup
+  expect_rc_nonzero
+  expect_no_tool "psql"
+  expect_empty_dir "$SANDBOX/outside"
+  pass_case
+}
+
+case_private_lock_symlink_refused() {
+  begin_case "private_lock_symlink_refused"
+  mkdir -p "$BACKUP_DIR/.portcullis"
+  printf 'outside sentinel' > "$SANDBOX/sentinel"
+  ln -s "$SANDBOX/sentinel" "$BACKUP_DIR/.portcullis/run.lock"
+  capture run_backup
+  expect_rc_nonzero
+  expect_no_tool "psql"
+  [ "$(cat "$SANDBOX/sentinel")" = 'outside sentinel' ] || fail "outside file truncated"
+  pass_case
+}
+
+case_completion_after_retention_and_metadata_only() {
+  begin_case "completion_after_retention_and_metadata_only"
+  export FAKE_MV_FAIL_MATCH="attempt-"
+  capture run_backup
+  expect_rc_nonzero
+  expect_str_absent "$LAST_OUT" "COMPLETED"
+  pass_case
+}
+
+case_scheduler_corrupt_status_is_bounded() {
+  begin_case "scheduler_corrupt_status_is_bounded"
+  mkdir -p "$BACKUP_DIR/.portcullis"
+  printf '%s\n' "$SECRET_MARKER" > "$BACKUP_DIR/.portcullis/attempt-2026-10-13.status"
+  export BACKUP_SCHEDULE="3 5 * * *" FAKE_MIN=03 FAKE_HOUR=05
+  capture run_entrypoint --tick
+  expect_rc_nonzero
+  expect_str_absent "$LAST_OUT" "$SECRET_MARKER"
+  expect_no_tool "pg_dump"
+  pass_case
+}
+
+case_scheduler_early_failure_records_failed() {
+  begin_case "scheduler_early_failure_records_failed"
+  export BACKUP_SCHEDULE="3 5 * * *" FAKE_MIN=03 FAKE_HOUR=05
+  unset PGHOST
+  capture run_entrypoint --tick
+  expect_rc_nonzero
+  [ "$(attempt_status)" = failed ] || fail "a pre-dump failure must not remain marked running"
+  expect_str_absent "$LAST_OUT" "COMPLETED"
+  pass_case
+}
+
+case_scheduler_concurrent_ticks_share_one_attempt() {
+  begin_case "scheduler_concurrent_ticks_share_one_attempt"
+  export BACKUP_SCHEDULE="3 5 * * *" FAKE_MIN=03 FAKE_HOUR=05
+  # Pause first scheduler just before its durable marker is published.
+  FAKE_MV_BARRIER="$SANDBOX/barrier" run_entrypoint --tick > "$SANDBOX/first.out" 2>&1 &
+  local first=$! tries=0
+  while [ ! -f "$SANDBOX/barrier.ready" ] && [ "$tries" -lt 100 ]; do
+    sleep 0.02
+    tries=$((tries + 1))
+  done
+  [ -f "$SANDBOX/barrier.ready" ] || fail "first scheduler did not reach the marker seam"
+  capture run_entrypoint --tick
+  expect_rc 0
+  : > "$SANDBOX/barrier.release"
+  wait "$first" || fail "first scheduled run failed"
+  [ "$(count_lines 'pg_dump' "$ARGS_LOG")" = 1 ] || fail "concurrent ticks must start only one attempt"
   pass_case
 }
 
@@ -660,6 +755,13 @@ case_scheduler_no_retry_after_success
 case_scheduler_no_retry_after_failure
 case_scheduler_new_day_runs_again
 case_entrypoint_loop_starts
+case_private_metadata_symlinks_refused
+case_private_staging_symlink_refused
+case_private_lock_symlink_refused
+case_completion_after_retention_and_metadata_only
+case_scheduler_corrupt_status_is_bounded
+case_scheduler_early_failure_records_failed
+case_scheduler_concurrent_ticks_share_one_attempt
 
 printf '\n%s passed, %s failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

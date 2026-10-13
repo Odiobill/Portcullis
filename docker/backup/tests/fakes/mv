@@ -9,6 +9,18 @@ set -u
 
 printf 'mv %s\n' "$*" >> "${FAKE_ARGS_LOG:-/dev/null}"
 
+if [ -n "${FAKE_MV_BARRIER:-}" ] && [ ! -e "${FAKE_MV_BARRIER}.ready" ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      *attempt-*.status)
+        : > "${FAKE_MV_BARRIER}.ready"
+        while [ ! -e "${FAKE_MV_BARRIER}.release" ]; do sleep 0.02; done
+        break
+        ;;
+    esac
+  done
+fi
+
 if [ -n "${FAKE_MV_FAIL_MATCH:-}" ]; then
   for arg in "$@"; do
     case "$arg" in

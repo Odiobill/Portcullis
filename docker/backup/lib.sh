@@ -7,6 +7,9 @@
 # writes a client's stderr (which may contain a DSN) into a log.
 
 LOG_PREFIX="${LOG_PREFIX:-backup}"
+# Private client output, lock files, and attempt markers must not inherit
+# permissive caller umasks. Published archives receive explicit reader modes.
+umask 077
 
 log_info() { printf '[%s] %s %s\n' "$LOG_PREFIX" "$(date -Iseconds)" "$*"; }
 log_warn() { printf '[%s] %s WARN: %s\n' "$LOG_PREFIX" "$(date -Iseconds)" "$*" >&2; }
@@ -58,6 +61,7 @@ valid_absolute_backup_dir() {
 # instead of being silently ignored.
 validate_schedule() {
   local expr="${1:-}"
+  case "$expr" in *$'\n'*|*$'\r'*) return 1 ;; esac
   local min hour f3 f4 f5 rest
   # Field parsing must not glob-expand the literal "*" fields.
   read -r min hour f3 f4 f5 rest <<<"$expr" || return 1
@@ -94,6 +98,9 @@ staging_dir() { printf '%s/staging' "$(metadata_dir "$1")"; }
 
 ensure_private_dir() {
   local dir="$1"
+  if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+    return 1
+  fi
   if ! mkdir -p -- "$dir" 2>/dev/null; then
     return 1
   fi
@@ -113,11 +120,18 @@ attempt_file() { printf '%s/attempt-%s.status' "$(metadata_dir "$1")" "$2"; }
 read_attempt() {
   local file
   file="$(attempt_file "$1" "$2")"
-  if [ -f "$file" ]; then
-    cat -- "$file"
-    return 0
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    return 2
   fi
-  return 1
+  if [ ! -e "$file" ]; then return 1; fi
+  local status bytes
+  bytes="$(wc -c < "$file" 2>/dev/null)" || return 2
+  if [ "$bytes" -gt 16 ]; then return 2; fi
+  status="$(cat -- "$file" 2>/dev/null)" || return 2
+  case "$status" in
+    running|failed|success) printf '%s\n' "$status" ;;
+    *) return 2 ;;
+  esac
 }
 
 # record_attempt DIR DATE STATUS — atomically records the durable attempt
@@ -130,12 +144,12 @@ record_attempt() {
   if ! ensure_metadata_dir "$dir"; then
     return 1
   fi
-  tmp="$(metadata_dir "$dir")/.attempt.$$.tmp"
+  tmp="$(mktemp "$(metadata_dir "$dir")/.attempt.XXXXXX" 2>/dev/null)" || return 1
   if ! printf '%s\n' "$status" > "$tmp" 2>/dev/null; then
+    rm -f -- "$tmp"
     return 1
   fi
-  chmod 600 -- "$tmp" 2>/dev/null || true
-  if ! mv -f -- "$tmp" "$(attempt_file "$dir" "$date")"; then
+  if ! publish_atomic "$tmp" "$(attempt_file "$dir" "$date")"; then
     rm -f -- "$tmp"
     return 1
   fi
@@ -152,7 +166,8 @@ acquire_run_lock() {
     return 1
   fi
   lock="$(metadata_dir "$dir")/run.lock"
-  if ! exec 9>"$lock"; then
+  if ! valid_lock_path "$lock"; then return 1; fi
+  if ! exec 9>>"$lock"; then
     return 1
   fi
   if ! flock -n 9; then
@@ -161,16 +176,35 @@ acquire_run_lock() {
   return 0
 }
 
+# Private lock paths may be existing regular files, never symlinks or
+# special files. Append-mode opens avoid truncating an existing lock.
+valid_lock_path() {
+  local path="$1"
+  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+    return 1
+  fi
+}
+
+# A separate scheduler lock protects check+record+dispatch for the entire
+# tick. The child backup still owns the publication/retention run lock.
+# Call from a subshell tick so descriptor 8 closes on every return path.
+acquire_scheduler_lock() {
+  local lock="$(metadata_dir "$1")/scheduler.lock"
+  if ! valid_lock_path "$lock"; then return 2; fi
+  if ! exec 8>>"$lock"; then return 2; fi
+  flock -n 8
+}
+
 # publish_atomic SOURCE DEST — replaces DEST with SOURCE only when DEST is
 # absent or already a regular file. A directory or special file is refused so
 # an unexpected entry cannot silently redirect the publication.
 publish_atomic() {
   local source="$1"
   local destination="$2"
-  if [ -e "$destination" ] && [ ! -f "$destination" ]; then
+  if [ -L "$destination" ] || { [ -e "$destination" ] && [ ! -f "$destination" ]; }; then
     return 1
   fi
-  if ! mv -f -- "$source" "$destination"; then
+  if ! mv -f -T -- "$source" "$destination"; then
     return 1
   fi
   return 0

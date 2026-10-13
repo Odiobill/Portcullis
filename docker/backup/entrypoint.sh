@@ -57,8 +57,8 @@ if ! ensure_metadata_dir "$BACKUP_DIR"; then
   exit 1
 fi
 
-run_scheduled_tick() {
-  local now_date now_min now_hour status
+run_scheduled_tick() (
+  local now_date now_min now_hour status lock_rc status_rc
   now_date="$(date +%Y-%m-%d)"
   now_min="$((10#$(date +%M)))"
   now_hour="$((10#$(date +%H)))"
@@ -67,9 +67,26 @@ run_scheduled_tick() {
     return 0
   fi
 
+  if acquire_scheduler_lock "$BACKUP_DIR"; then
+    :
+  else
+    lock_rc=$?
+    if [ "$lock_rc" -eq 1 ]; then
+      log_info "another scheduler owns this tick; not retriggering"
+      return 0
+    fi
+    log_error "the scheduler lock is unavailable"
+    return 1
+  fi
   if status="$(read_attempt "$BACKUP_DIR" "$now_date")"; then
     log_info "already attempted on this day (status: $status); not retriggering"
     return 0
+  else
+    status_rc=$?
+    if [ "$status_rc" -ne 1 ]; then
+      log_error "daily attempt metadata is invalid or unreadable; refusing to retry"
+      return 1
+    fi
   fi
 
   log_info "scheduled time reached; starting the daily run"
@@ -81,9 +98,14 @@ run_scheduled_tick() {
     log_info "scheduled run completed"
     return 0
   fi
-  log_error "scheduled run failed; retention was skipped and no retry is scheduled for this day"
+  # Configuration/lock failures can exit before backup.sh records a final
+  # outcome. The scheduler still owns this attempt and must close its status.
+  if ! record_attempt "$BACKUP_DIR" "$now_date" "failed"; then
+    log_error "cannot record the failed scheduled attempt"
+  fi
+  log_error "scheduled run failed; no retry is scheduled for this day"
   return 1
-}
+)
 
 if [ "$TICK_MODE" -eq 1 ]; then
   run_scheduled_tick

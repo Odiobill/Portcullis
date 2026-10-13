@@ -89,7 +89,7 @@ DISCOVERY_OUT="$(staging_dir "$BACKUP_DIR")/.discovery.$$.out"
 DISCOVERY_ERR="$(staging_dir "$BACKUP_DIR")/.discovery.$$.err"
 cleanup_discovery() { rm -f -- "$DISCOVERY_OUT" "$DISCOVERY_ERR"; }
 
-if ! psql -X -q -t -A -v ON_ERROR_STOP=1 -d "$MANAGER_DB" \
+if ! psql -w -X -q -t -A -v ON_ERROR_STOP=1 -d "$MANAGER_DB" \
   -c "SELECT db_name FROM services WHERE db_name IS NOT NULL" \
   >"$DISCOVERY_OUT" 2>"$DISCOVERY_ERR"; then
   cleanup_discovery
@@ -163,15 +163,15 @@ dump_one() {
   local dir="$BACKUP_DIR/$db"
   local stage err daily
   if [ -L "$dir" ]; then
-    log_error "the archive directory for one target is a symlink; refusing"
+    log_error "target $db: archive directory is a symlink; refusing"
     return 1
   fi
   if ! mkdir -p -- "$dir" 2>/dev/null; then
-    log_error "cannot create the archive directory for one target"
+    log_error "target $db: cannot create archive directory"
     return 1
   fi
   if [ ! -d "$dir" ]; then
-    log_error "the archive directory for one target is not a directory"
+    log_error "target $db: archive path is not a directory"
     return 1
   fi
   chmod 750 -- "$dir" 2>/dev/null || true
@@ -180,25 +180,25 @@ dump_one() {
   err="$(staging_dir "$BACKUP_DIR")/.client-$$.err"
   rm -f -- "$stage" "$err"
 
-  if ! pg_dump -Fc -d "$db" -f "$stage" 2>"$err"; then
+  if ! pg_dump -w -Fc -d "$db" -f "$stage" 2>"$err"; then
     rm -f -- "$stage" "$err"
-    log_error "dump stage failed for one target (client output withheld)"
+    log_error "target $db: dump stage failed (client output withheld)"
     return 1
   fi
   if [ ! -s "$stage" ]; then
     rm -f -- "$stage" "$err"
-    log_error "dump stage produced no data for one target"
+    log_error "target $db: dump stage produced no data"
     return 1
   fi
   if ! pg_restore --list "$stage" >/dev/null 2>"$err"; then
     rm -f -- "$stage" "$err"
-    log_error "staged archive verification failed for one target"
+    log_error "target $db: staged archive verification failed"
     return 1
   fi
   rm -f -- "$err"
   if ! chmod 640 -- "$stage" 2>/dev/null; then
     rm -f -- "$stage"
-    log_error "cannot restrict staged archive permissions for one target"
+    log_error "target $db: cannot restrict staged archive permissions"
     return 1
   fi
 
@@ -207,23 +207,23 @@ dump_one() {
   # fully verified staged dump, and a failure here leaves it untouched.
   if ! publish_atomic "$stage" "$daily"; then
     rm -f -- "$stage"
-    log_error "atomic publication failed for one target"
+    log_error "target $db: atomic publication failed"
     return 1
   fi
 
   if [ "$WEEKDAY" = "7" ]; then
     if ! publish_copy "$daily" "$dir/weekly-$TODAY.dump"; then
-      log_error "weekly archive copy failed for one target"
+      log_error "target $db: weekly archive copy failed"
       return 1
     fi
   fi
   if [ "$DOM" = "01" ]; then
     if ! publish_copy "$daily" "$dir/monthly-$TODAY.dump"; then
-      log_error "monthly archive copy failed for one target"
+      log_error "target $db: monthly archive copy failed"
       return 1
     fi
   fi
-  log_info "published a verified archive for one target"
+  log_info "target $db: published a verified archive"
   return 0
 }
 
@@ -240,8 +240,6 @@ if [ "$RUN_FAILED" -ne 0 ]; then
   exit 1
 fi
 
-log_info "backup run COMPLETED: registry and every discovered database published a verified archive"
-
 # Retention is part of the serialized run and never follows a failed backup.
 if ! retention_prune "$BACKUP_DIR" "$RETENTION_DAILY" "$RETENTION_WEEKLY" "$RETENTION_MONTHLY"; then
   log_error "retention failed after a successful run"
@@ -253,4 +251,5 @@ record_attempt "$BACKUP_DIR" "$TODAY" "success" || {
   log_error "cannot record the run attempt metadata"
   exit 1
 }
+log_info "backup run COMPLETED: required archives, retention, and durable status succeeded"
 exit 0
