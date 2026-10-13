@@ -139,8 +139,15 @@ func run() error {
 	repo := registry.NewPostgresRepository(pool)
 	lifecycle := registry.NewLifecycle(repo, store, nil)
 	// Opt-in project database provisioning runs through the same pool; the
-	// generated password is shown once and never persisted or logged.
-	lifecycle.Provisioner = provision.NewPostgresAdmin(pool)
+	// generated password is shown once and never persisted or logged. The
+	// verifier dials the same trusted endpoint with the generated database,
+	// user and password; the administrator identity is never reused for
+	// verification.
+	verifier, err := provision.NewPgxDialer(poolCfg.ConnConfig)
+	if err != nil {
+		return fmt.Errorf("provisioning verifier: %w", err)
+	}
+	lifecycle.Provisioner = provision.NewPostgresAdmin(pool, verifier)
 
 	browser, err := backups.NewBrowser(cfg.BackupDir)
 	if err != nil {

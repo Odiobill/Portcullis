@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,6 +17,8 @@ import (
 	"portcullis/control-plane/internal/provision"
 	"portcullis/control-plane/internal/registry"
 	"portcullis/control-plane/internal/session"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // fakeProvisioner records provisioning specs and can fail.
@@ -21,11 +26,16 @@ type fakeProvisioner struct {
 	specs []provision.Spec
 	calls int
 	err   error
+	// errFn, when set, derives the injected error from the generated spec.
+	errFn func(provision.Spec) error
 }
 
 func (f *fakeProvisioner) Provision(_ context.Context, spec provision.Spec) error {
 	f.calls++
 	f.specs = append(f.specs, spec)
+	if f.errFn != nil {
+		return f.errFn(spec)
+	}
 	return f.err
 }
 
@@ -34,6 +44,7 @@ type provisioningFixture struct {
 	repo *fakeServiceRepo
 	op   *fakeCaddyOp
 	prov *fakeProvisioner
+	logs *bytes.Buffer
 }
 
 func newProvisioningFixture(t *testing.T) *provisioningFixture {
@@ -47,8 +58,10 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 	prov := &fakeProvisioner{}
 	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), nextTestID)
 	lc.Provisioner = prov
-	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc})
-	return &provisioningFixture{srv: srv, repo: repo, op: op, prov: prov}
+	logs := &bytes.Buffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc, Logger: logger})
+	return &provisioningFixture{srv: srv, repo: repo, op: op, prov: prov, logs: logs}
 }
 
 func provisionForm() url.Values {
@@ -335,5 +348,116 @@ func TestHTTPEditPreservesMetadataAndDeleteFailsClosed(t *testing.T) {
 	if len(f.repo.services) != beforeCount || f.prov.calls != beforeProv {
 		t.Errorf("effects changed during fail-closed delete: records %d -> %d, provisioner calls %d -> %d",
 			beforeCount, len(f.repo.services), beforeProv, f.prov.calls)
+	}
+}
+
+// echoSecretExecutor is an adversarial administrator executor that echoes the
+// generated CREATE ROLE statement (which carries the password) in its error,
+// so any missing redaction before HTTP logging is observable.
+type echoSecretExecutor struct{ roleStmt string }
+
+func (e *echoSecretExecutor) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	if strings.Contains(sql, "LOGIN PASSWORD '") {
+		e.roleStmt = sql
+	}
+	if strings.HasPrefix(sql, "CREATE DATABASE") {
+		return pgconn.CommandTag{}, fmt.Errorf("create database failed near %s", e.roleStmt)
+	}
+	return pgconn.NewCommandTag("CREATE 1"), nil
+}
+
+type errDialer struct{}
+
+func (errDialer) Dial(context.Context, provision.Spec) (provision.Conn, error) {
+	return nil, errors.New("unreachable")
+}
+
+// TestProvisioningVerificationFailureCompensatesWithoutCredential pins that a
+// failed generated-credential verification maps to the distinct post-rollback
+// outcome, never the one-time credential page, and removes the partially
+// provisioned service.
+func TestProvisioningVerificationFailureCompensatesWithoutCredential(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.prov.err = provision.ErrVerificationFailed
+	rec := login(t, f.srv, testPasscode)
+	token := sessionTokenFrom(t, rec)
+	csrf, _ := f.srv.sessions.CSRFToken(token, time.Now())
+
+	rec2 := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services", provisionForm())
+	if rec2.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec2.Code)
+	}
+	body := rec2.Body.String()
+	lower := strings.ToLower(body)
+	if !strings.Contains(lower, "provisioning failed") || !strings.Contains(lower, "no partial state") {
+		t.Errorf("post-rollback provisioning outcome missing:\n%s", body)
+	}
+	if strings.Contains(body, "Database credentials") {
+		t.Error("failed verification must never render the credential page")
+	}
+	if strings.Contains(lower, "succeeded") {
+		t.Error("failed verification must not claim success")
+	}
+	if len(f.repo.services) != 0 {
+		t.Errorf("record not compensated after failed verification: %v", f.repo.services)
+	}
+}
+
+// TestProvisioningFailureLogsAndBodyAreSecretFree pins the redaction contract
+// end to end: a secret-bearing administrator error that passes through the
+// real provisioner reaches neither the HTTP response nor the server log with
+// the password, DSN or full SQL.
+func TestProvisioningFailureLogsAndBodyAreSecretFree(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.prov.errFn = func(spec provision.Spec) error {
+		admin := provision.NewPostgresAdmin(&echoSecretExecutor{}, errDialer{})
+		return admin.Provision(context.Background(), spec)
+	}
+	rec := login(t, f.srv, testPasscode)
+	token := sessionTokenFrom(t, rec)
+	csrf, _ := f.srv.sessions.CSRFToken(token, time.Now())
+
+	rec2 := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services", provisionForm())
+	if rec2.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec2.Code)
+	}
+	password := f.prov.specs[0].Password
+	if password == "" {
+		t.Fatal("no generated password observed")
+	}
+	for name, content := range map[string]string{"response body": rec2.Body.String(), "server log": f.logs.String()} {
+		if strings.Contains(content, password) {
+			t.Errorf("%s leaked the generated password", name)
+		}
+		if strings.Contains(content, "postgres://") || strings.Contains(content, "postgresql://") {
+			t.Errorf("%s leaked a DSN", name)
+		}
+		if strings.Contains(content, "LOGIN PASSWORD") {
+			t.Errorf("%s leaked full SQL", name)
+		}
+	}
+	if !strings.Contains(f.logs.String(), "provisioned service creation failed") {
+		t.Errorf("safe failure log entry missing:\n%s", f.logs.String())
+	}
+}
+
+// TestCredentialPageStatesLengthCharsetAndVerifiedRoute pins the static
+// owner guidance: the password shape and the fact that it was verified
+// through a fresh generated-identity connection before presentation.
+func TestCredentialPageStatesLengthCharsetAndVerifiedRoute(t *testing.T) {
+	f := newProvisioningFixture(t)
+	rec := login(t, f.srv, testPasscode)
+	token := sessionTokenFrom(t, rec)
+	csrf, _ := f.srv.sessions.CSRFToken(token, time.Now())
+
+	rec2 := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services", provisionForm())
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec2.Code)
+	}
+	body := rec2.Body.String()
+	for _, want := range []string{"32", "ASCII", "verified"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("credential page guidance missing %q:\n%s", want, body)
+		}
 	}
 }
