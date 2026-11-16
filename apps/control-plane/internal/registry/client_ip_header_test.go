@@ -144,3 +144,24 @@ func TestClientIPHeaderRepositoryRoundTrip(t *testing.T) {
 		t.Fatal("clear did not persist SQL NULL")
 	}
 }
+
+func TestClientIPHeaderBoundaryControlsRejectedBeforeEffects(t *testing.T) {
+	for _, name := range []string{"\r\nX-Client-IP\v", "\tX-Client-IP", "X-Client-IP\n", "\n"} {
+		f := newLifecycleFixture(t, counterID())
+		s := lcProxyService("")
+		s.ClientIPHeader = name
+		if _, err := f.lc.Create(context.Background(), s); err == nil {
+			t.Fatalf("create accepted boundary control: %q", name)
+		}
+		if len(f.repo.calls) != 0 || len(f.op.calls) != 0 {
+			t.Fatal("invalid create caused effects")
+		}
+		s.ID = "svc-existing"
+		if _, err := f.lc.Edit(context.Background(), s); err == nil {
+			t.Fatalf("edit accepted boundary control: %q", name)
+		}
+		if len(f.repo.calls) != 0 || len(f.op.calls) != 0 {
+			t.Fatal("invalid edit caused effects")
+		}
+	}
+}

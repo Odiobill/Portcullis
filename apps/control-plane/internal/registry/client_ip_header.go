@@ -10,7 +10,7 @@ import (
 var clientIPHeaderRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,126}$`)
 
 func normalizeClientIPHeader(name string) string {
-	return http.CanonicalHeaderKey(strings.TrimSpace(name))
+	return http.CanonicalHeaderKey(strings.Trim(name, " "))
 }
 
 func validateClientIPHeader(kind ServiceType, name string) error {
