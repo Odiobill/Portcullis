@@ -19,6 +19,25 @@ Portcullis is a secure control plane for public servers hosting multiple service
 - **Resource Limits**: Configured `mem_limit` and `cpus` on all containers to prevent runaway processes.
 - **Log Rotation**: Docker `json-file` driver with `max-size: 10m, max-file: 3` on all containers.
 
+## Client IP headers and HTTP/3
+
+Proxy services may opt into a **Client IP header** such as
+`X-IndieNexus-Client-IP`. Caddy overwrites that header with the direct
+client address; the application must accept it only from its trusted Caddy
+peer, never directly from arbitrary clients.
+
+Caddy deliberately withholds that address for QUIC 0-RTT requests until
+the TLS handshake completes. Services with this option therefore return
+HTTP **425 Too Early** at the gateway, allowing clients to retry after the
+handshake instead of forwarding an empty identity to the application.
+Services without the option retain their existing routes. This uses
+Caddy's `tls early_data` matcher, verified with the deployed Caddy 2.11.7.
+See [Caddy's TLS matcher documentation](https://caddyserver.com/docs/caddyfile/matchers#tls).
+
+After upgrading an existing control plane, save each affected service again
+in the dashboard to regenerate, validate and reload its route through the
+normal rollback-safe lifecycle. Do not edit generated Caddyfiles manually.
+
 ## Tech Stack
 
 | Component | Technology |

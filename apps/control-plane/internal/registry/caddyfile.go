@@ -33,7 +33,12 @@ func GenerateSiteBlock(s Service) (string, error) {
 		if s.ClientIPHeader == "" {
 			lines = append(lines, proxy)
 		} else {
-			lines = append(lines, proxy+" {",
+			// The remote IP is deliberately unavailable for QUIC 0-RTT:
+			// ask clients to retry after the handshake before asserting identity.
+			lines = append(lines,
+				"  @early_data tls early_data",
+				"  respond @early_data 425",
+				proxy+" {",
 				fmt.Sprintf("    header_up %s {http.request.remote.host}", s.ClientIPHeader), "  }")
 		}
 	case TypeStatic:
