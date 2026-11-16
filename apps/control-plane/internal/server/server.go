@@ -349,6 +349,7 @@ type serviceFormData struct {
 	TLSMode        string
 	ProxyContainer string
 	ProxyPort      string
+	ClientIPHeader string
 	StaticRoot     string
 	Errors         []string
 }
@@ -372,7 +373,7 @@ func (s *Server) handleEditServiceForm(w http.ResponseWriter, r *http.Request) {
 	s.renderServiceForm(w, serviceFormData{
 		Action: "/services/" + urlPathEscape(id), CSRF: s.csrfFor(r), IsEdit: true, ID: svc.ID,
 		Type: string(svc.Type), Domains: strings.Join(svc.Domains, ", "), TLSMode: string(svc.TLSMode),
-		ProxyContainer: svc.ProxyContainer, ProxyPort: strconv.Itoa(svc.ProxyPort), StaticRoot: svc.StaticRoot,
+		ProxyContainer: svc.ProxyContainer, ProxyPort: strconv.Itoa(svc.ProxyPort), StaticRoot: svc.StaticRoot, ClientIPHeader: svc.ClientIPHeader,
 	}, http.StatusOK)
 }
 
@@ -441,6 +442,7 @@ func serviceFromForm(r *http.Request, id string) (registry.Service, []string) {
 	svc.Type = registry.ServiceType(svcType)
 	svc.TLSMode = registry.TLSMode(r.PostFormValue("tls_mode"))
 	svc.Domains = parseDomains(r.PostFormValue("domains"))
+	svc.ClientIPHeader = r.PostFormValue("client_ip_header")
 
 	switch svc.Type {
 	case registry.TypeProxy:
@@ -710,6 +712,9 @@ func (s *Server) formFromAttempt(r *http.Request, base serviceFormData, errs []s
 	}
 	if base.ProxyPort == "" {
 		base.ProxyPort = r.PostFormValue("proxy_port")
+	}
+	if base.ClientIPHeader == "" {
+		base.ClientIPHeader = r.PostFormValue("client_ip_header")
 	}
 	if base.StaticRoot == "" {
 		base.StaticRoot = r.PostFormValue("static_root")

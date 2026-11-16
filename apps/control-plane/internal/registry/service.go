@@ -55,6 +55,8 @@ type Service struct {
 	ProxyContainer string
 	// ProxyPort is the upstream container port (proxy services only).
 	ProxyPort int
+	// ClientIPHeader optionally carries the direct client address to the upstream.
+	ClientIPHeader string
 	// StaticRoot is the served filesystem root (static services only);
 	// it must remain within StaticRootPrefix.
 	StaticRoot string
@@ -119,6 +121,10 @@ func (s Service) Validate() error {
 			return fmt.Errorf("registry: duplicate domain %q", d)
 		}
 		seen[n] = true
+	}
+
+	if err := validateClientIPHeader(s.Type, s.ClientIPHeader); err != nil {
+		return err
 	}
 
 	switch s.Type {

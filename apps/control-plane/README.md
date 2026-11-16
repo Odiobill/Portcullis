@@ -175,3 +175,17 @@ Secrets are supplied via the environment only; they never appear in logs,
 arguments, or source fixtures. The Docker image (`Dockerfile`) is a static
 CGO-disabled Go build on Alpine with the `caddy` binary (validate/reload)
 and a version-matched `postgresql18-client` (`pg_dump`) installed.
+
+## Optional upstream client IP header
+
+Proxy services can set **Client IP header (optional)** in the create/edit form.
+Caddy then overwrites that upstream request header with the direct connecting
+client's IP using `{http.request.remote.host}`. The value cannot be supplied by
+the caller. For IndieNexus use `X-IndieNexus-Client-IP`; configure the application
+to trust only the exact Caddy peer address. Header names are case-insensitive.
+
+Leave the setting blank to preserve the existing proxy output. Static services,
+unsafe names, HTTP framing/routing headers and standard forwarding headers are
+rejected. A CDN or additional proxy requires a separate trust-chain design.
+Run the versioned registry migration before starting an updated control plane.
+The migration adds a nullable column and preserves all existing services.

@@ -105,6 +105,7 @@ func prepare(s Service) (Service, error) {
 		return Service{}, err
 	}
 	s.Domains = domains
+	s.ClientIPHeader = normalizeClientIPHeader(s.ClientIPHeader)
 	if err := s.Validate(); err != nil {
 		return Service{}, err
 	}

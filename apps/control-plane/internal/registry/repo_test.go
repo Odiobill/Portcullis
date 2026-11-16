@@ -31,8 +31,8 @@ func (r *fakeRows) Scan(dest ...any) error {
 		return errors.New("fakeRows: no row")
 	}
 	s := r.services[r.i-1]
-	if len(dest) != 10 {
-		return fmt.Errorf("fakeRows: want 10 dest, got %d", len(dest))
+	if len(dest) != 11 {
+		return fmt.Errorf("fakeRows: want 11 dest, got %d", len(dest))
 	}
 	type assign struct {
 		dst  any
@@ -49,6 +49,7 @@ func (r *fakeRows) Scan(dest ...any) error {
 		{dest[7], s.DBName},
 		{dest[8], s.DBUser},
 		{dest[9], s.CreatedAt},
+		{dest[10], s.ClientIPHeader},
 	}
 	for _, p := range pairs {
 		dst := reflect.ValueOf(p.dst)
@@ -150,7 +151,7 @@ func TestRepoCreateMapsProxyOptionalFieldsToSQLNull(t *testing.T) {
 	if err := repo.Create(context.Background(), s); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, nil, nil}
+	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, nil, nil, nil}
 	if !reflect.DeepEqual(db.execArgs[0], wantArgs) {
 		t.Errorf("proxy args = %v, want %v (static_root, db_name, db_user must be SQL NULL)", db.execArgs[0], wantArgs)
 	}
@@ -164,7 +165,7 @@ func TestRepoCreateMapsStaticOptionalFieldsToSQLNull(t *testing.T) {
 	if err := repo.Create(context.Background(), s); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	wantArgs := []any{s.ID, string(TypeStatic), s.Domains, string(TLSInternal), nil, nil, s.StaticRoot, nil, nil}
+	wantArgs := []any{s.ID, string(TypeStatic), s.Domains, string(TLSInternal), nil, nil, s.StaticRoot, nil, nil, nil}
 	if !reflect.DeepEqual(db.execArgs[0], wantArgs) {
 		t.Errorf("static args = %v, want %v (proxy_container, proxy_port, db identifiers must be SQL NULL)", db.execArgs[0], wantArgs)
 	}
@@ -179,14 +180,14 @@ func TestRepoUpdateMapsOptionalFieldsToSQLNull(t *testing.T) {
 	if err := repo.Update(context.Background(), proxy); err != nil {
 		t.Fatalf("Update(proxy): %v", err)
 	}
-	wantProxy := []any{proxy.ID, string(TypeProxy), proxy.Domains, string(TLSACME), proxy.ProxyContainer, int32(proxy.ProxyPort), nil, nil, nil}
+	wantProxy := []any{proxy.ID, string(TypeProxy), proxy.Domains, string(TLSACME), proxy.ProxyContainer, int32(proxy.ProxyPort), nil, nil, nil, nil}
 	if !reflect.DeepEqual(db.execArgs[0], wantProxy) {
 		t.Errorf("proxy update args = %v, want %v", db.execArgs[0], wantProxy)
 	}
 	if err := repo.Update(context.Background(), static); err != nil {
 		t.Fatalf("Update(static): %v", err)
 	}
-	wantStatic := []any{static.ID, string(TypeStatic), static.Domains, string(TLSInternal), nil, nil, static.StaticRoot, nil, nil}
+	wantStatic := []any{static.ID, string(TypeStatic), static.Domains, string(TLSInternal), nil, nil, static.StaticRoot, nil, nil, nil}
 	if !reflect.DeepEqual(db.execArgs[1], wantStatic) {
 		t.Errorf("static update args = %v, want %v", db.execArgs[1], wantStatic)
 	}
@@ -201,7 +202,7 @@ func TestRepoCreateMapsPresentOptionalDBIdentifiers(t *testing.T) {
 	if err := repo.Create(context.Background(), s); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, "svc_alpha_db", "svc_alpha_user"}
+	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, "svc_alpha_db", "svc_alpha_user", nil}
 	if !reflect.DeepEqual(db.execArgs[0], wantArgs) {
 		t.Errorf("args = %v, want %v (present DB identifiers must be passed through)", db.execArgs[0], wantArgs)
 	}
@@ -275,7 +276,7 @@ func TestRepoCreateUsesParameterizedInsert(t *testing.T) {
 	if strings.Contains(sql, s.ID) || strings.Contains(sql, "app.example.com") {
 		t.Error("user data must not be interpolated into SQL text")
 	}
-	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, nil, nil}
+	wantArgs := []any{s.ID, string(TypeProxy), s.Domains, string(TLSACME), s.ProxyContainer, int32(s.ProxyPort), nil, nil, nil, nil}
 	if !reflect.DeepEqual(db.execArgs[0], wantArgs) {
 		t.Errorf("args = %v, want %v", db.execArgs[0], wantArgs)
 	}

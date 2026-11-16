@@ -61,6 +61,11 @@
       <label for="proxy_port">Proxy port</label>
       <input type="text" id="proxy_port" name="proxy_port" value="{{.ProxyPort}}" placeholder="3000">
 
+      <label for="client_ip_header">Client IP header (optional)</label>
+      <input type="text" id="client_ip_header" name="client_ip_header" value="{{.ClientIPHeader}}"
+             maxlength="127" placeholder="X-Client-IP">
+      <p class="hint">Proxy services only. Caddy overwrites this upstream request header with the direct client's IP address. Leave blank to disable.</p>
+
       <label for="static_root">Static root</label>
       <input type="text" id="static_root" name="static_root" value="{{.StaticRoot}}"
              placeholder="/srv/sites/static.example.com">
