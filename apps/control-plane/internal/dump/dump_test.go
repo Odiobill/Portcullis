@@ -299,3 +299,17 @@ func TestStartFailureReleasesQuota(t *testing.T) {
 		t.Fatalf("commander starts = %d, want 2", len(cmd.starts))
 	}
 }
+
+func TestNilEnvironmentHookResultDoesNotInheritParent(t *testing.T) {
+	cmd := &fakeCommander{}
+	d, err := New(Config{DBHost: "postgres.internal", DBUser: "dump_user", Commander: cmd, Env: func() []string { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := d.Start(t.Context(), "svc-a", "portcullis_a"); err != nil {
+		t.Fatal(err)
+	}
+	if cmd.starts[0].env == nil {
+		t.Fatal("nil Cmd.Env would pass the entire owner environment to pg_dump")
+	}
+}

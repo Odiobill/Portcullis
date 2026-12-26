@@ -7,12 +7,12 @@
 package caddyops
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Safe defaults preserved from the current deployment.
@@ -103,7 +103,9 @@ func validateValue(kind, v string) error {
 
 // Validate runs `caddy validate --config <path> --adapter caddyfile`.
 func (o *Operator) Validate() error {
-	_, stderr, err := o.runner.Run(context.Background(), Executable,
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, stderr, err := o.runner.Run(ctx, Executable,
 		"validate", "--config", o.configPath, "--adapter", "caddyfile")
 	if err != nil {
 		return fmt.Errorf("caddyops: caddy validate failed: %w: %s", err, boundOutput(stderr))
@@ -115,7 +117,9 @@ func (o *Operator) Validate() error {
 // <admin>`. Callers (the registry Store) never invoke it after a failed
 // validation.
 func (o *Operator) Reload() error {
-	_, stderr, err := o.runner.Run(context.Background(), Executable,
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, stderr, err := o.runner.Run(ctx, Executable,
 		"reload", "--config", o.configPath, "--adapter", "caddyfile", "--address", o.adminAddress)
 	if err != nil {
 		return fmt.Errorf("caddyops: caddy reload failed: %w: %s", err, boundOutput(stderr))
@@ -142,13 +146,30 @@ func boundOutput(out string) string {
 // execRunner is the default CommandRunner over os/exec.
 type execRunner struct{}
 
-func (execRunner) Run(ctx context.Context, name string, args ...string) (string, string, error) {
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+// A Caddyfile may expand environment variables. Only expose gateway
+// settings and the runtime paths needed by the CLI.
+func (execRunner) environment() []string {
+	env := []string{}
+	for _, key := range []string{"PATH", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TZ",
+		"PORTCULLIS_DOMAIN", "CADDY_TLS_MODE", "CADDY_DNS_PROVIDER", "NAMECHEAP_API_KEY",
+		"NAMECHEAP_API_USER", "CLOUDFLARE_API_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION",
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
 }
 
-var errCaddyUnavailable = errors.New("caddyops: caddy command failed")
+func (r execRunner) Run(ctx context.Context, name string, args ...string) (string, string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = r.environment()
+	cmd.WaitDelay = time.Second
+	// CLI diagnostics may contain expanded DNS credentials. Keep them out
+	// of application logs and avoid buffering unbounded subprocess output.
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return "", "", err
+}

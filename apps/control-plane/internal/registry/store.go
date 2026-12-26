@@ -85,15 +85,7 @@ func (st *Store) Deploy(s Service) error {
 		return err
 	}
 
-	if err := st.op.Validate(); err != nil {
-		st.rollback(path, prior, hadPrior)
-		return err
-	}
-	if err := st.op.Reload(); err != nil {
-		st.rollback(path, prior, hadPrior)
-		return err
-	}
-	return nil
+	return st.applyOrRestore(path, prior, hadPrior)
 }
 
 // Remove deletes the service's generated Caddyfile and applies the change
@@ -120,21 +112,22 @@ func (st *Store) Remove(serviceID string) error {
 		return fmt.Errorf("registry: remove generated file: %w", err)
 	}
 
-	if err := st.op.Validate(); err != nil {
-		st.rollback(path, prior, true)
-		return err
-	}
-	if err := st.op.Reload(); err != nil {
-		st.rollback(path, prior, true)
-		return err
-	}
-	return nil
+	return st.applyOrRestore(path, prior, true)
 }
 
-// rollback restores the prior generated state and attempts to restore the
-// prior active Caddy configuration. Secondary failures are deliberately
-// swallowed: the caller must observe the original failure.
-func (st *Store) rollback(path string, prior string, hadPrior bool) {
+// apply is the only reload path, including recovery and manual reloads.
+func (st *Store) apply() error {
+	if err := st.op.Validate(); err != nil {
+		return err
+	}
+	return st.op.Reload()
+}
+
+func (st *Store) applyOrRestore(path, prior string, hadPrior bool) error {
+	primary := st.apply()
+	if primary == nil {
+		return nil
+	}
 	var err error
 	if hadPrior {
 		err = writeFileAtomic(path, prior)
@@ -144,12 +137,13 @@ func (st *Store) rollback(path string, prior string, hadPrior bool) {
 			err = nil
 		}
 	}
-	if err != nil {
-		return
+	if err == nil {
+		err = st.apply()
 	}
-	// Best-effort restore of the active configuration.
-	_ = st.op.Validate()
-	_ = st.op.Reload()
+	if err != nil {
+		return &CompensationError{Operation: "Caddy configuration change", Primary: primary, Compensate: err}
+	}
+	return primary
 }
 
 // readIfExists returns the file content and whether it existed.

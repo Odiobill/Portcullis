@@ -159,13 +159,8 @@ func serviceBlock(t *testing.T, compose, name string) string {
 	return rest
 }
 
-// TestComposeDNSProviderBuildArgsAndGatewayEnvFile pins the Heimdall-verified
-// DNS-01 deployment fixes: both build consumers of the control-plane image
-// receive the DNS provider build argument, and the control_plane container
-// receives the gateway environment file so caddy validate/reload expands the
-// root Caddyfile with the same domain/TLS/DNS values as the Caddy container
-// instead of silently overwriting live configuration with defaults.
-func TestComposeDNSProviderBuildArgsAndGatewayEnvFile(t *testing.T) {
+// Both image consumers need identical DNS plugin builds.
+func TestComposeDNSProviderBuildArgs(t *testing.T) {
 	compose := deployBoundary(t, "docker-compose.yml")
 
 	providerArg := "CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-}"
@@ -180,11 +175,8 @@ func TestComposeDNSProviderBuildArgsAndGatewayEnvFile(t *testing.T) {
 	}
 
 	cp := serviceBlock(t, compose, "control_plane")
-	if !regexp.MustCompile(`(?m)^    env_file:\n      - \.env\s*$`).MatchString(cp) {
-		t.Error("control_plane must include env_file: .env so Caddy CLI expansion matches the gateway environment")
-	}
 	if !strings.Contains(cp, "PORTCULLIS_DATABASE_URL") {
-		t.Error("control_plane explicit environment entries must be retained (Compose precedence over env_file)")
+		t.Error("control_plane explicit environment entries must be retained")
 	}
 }
 
@@ -262,5 +254,45 @@ func TestGatewayDockerfileDNS01ProviderBuild(t *testing.T) {
 	}
 	if !strings.Contains(dockerfile, "RUN caddy version") {
 		t.Error("the gateway image build must still verify `caddy version`")
+	}
+}
+
+func TestPrivateGatewayManagement(t *testing.T) {
+	root := deployBoundary(t, "Caddyfile")
+	if !strings.Contains(root, "admin portcullis-admin:2019 {") || strings.Contains(root, "admin :2019") {
+		t.Error("admin must bind only the management network address")
+	}
+	for _, file := range []string{"docker-compose.yml", "docker-compose.smoke.yml"} {
+		compose := deployBoundary(t, file)
+		gw := serviceBlock(t, compose, "caddy")
+		cp := serviceBlock(t, compose, "control_plane")
+		if !strings.Contains(gw, "aliases: [portcullis-admin]") || !strings.Contains(cp, "- management") || !strings.Contains(compose, "management:\n    internal: true") {
+			t.Errorf("%s needs an isolated admin network", file)
+		}
+		if strings.Contains(cp, "caddy_gateway") || strings.Contains(gw, "- portcullis_internal") || strings.Contains(serviceBlock(t, compose, "portcullis_db"), "management") {
+			t.Errorf("%s must separate apps, admin, and database networks", file)
+		}
+		if file == "docker-compose.yml" && (!strings.Contains(gw, "host.docker.internal=host-gateway") || strings.Contains(cp, "host-gateway")) {
+			t.Error("gateway needs private host alias")
+		}
+	}
+}
+
+func TestComposeKeepsControlPlanePathOverridesPrivate(t *testing.T) {
+	compose := deployBoundary(t, "docker-compose.yml")
+	cp := serviceBlock(t, compose, "control_plane")
+	for _, key := range []string{"PORTCULLIS_ADDR", EnvGeneratedDir, EnvCaddyConfigPath, EnvCaddyLogPath, EnvBackupDir} {
+		if !strings.Contains(cp, key+":") || strings.Contains(serviceBlock(t, compose, "caddy"), key+":") {
+			t.Errorf("runtime override %s missing or shared", key)
+		}
+	}
+}
+
+func TestComposeDoesNotInheritAmbientAWSCredentials(t *testing.T) {
+	compose := deployBoundary(t, "docker-compose.yml")
+	for _, key := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if strings.Contains(compose, "${"+key) {
+			t.Errorf("gateway inherits %s from the invoking shell without opt-in", key)
+		}
 	}
 }

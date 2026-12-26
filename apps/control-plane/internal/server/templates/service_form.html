@@ -14,6 +14,10 @@
              border: 1px solid #3a4450; background: #101418; color: #e6e6e6; box-sizing: border-box; }
     button { margin-top: 1rem; padding: 0.5rem 1.25rem; border: 0; border-radius: 4px;
              background: #3b82f6; color: #fff; font-size: 1rem; cursor: pointer; }
+    form:has(#service_type option[value="static"]:checked) .proxy-fields:has(#client_ip_header:placeholder-shown),
+    form:not(:has(#proxy_target option[value="host"]:checked)) .host-hint,
+    form:has(#proxy_target option[value="host"]:checked) .upstream-address,
+    form:has(#service_type option[value="proxy"]:checked) .static-fields { display: none; }
     .error { color: #f87171; font-size: 0.9rem; }
     .hint { color: #9ca3af; font-size: 0.8rem; }
     a { color: #60a5fa; }
@@ -54,26 +58,39 @@
         <option value="route53_tls" {{if eq .TLSMode "route53_tls"}}selected{{end}}>DNS-01, Route53</option>
       </select>
 
-      <label for="proxy_container">Proxy container name</label>
-      <input type="text" id="proxy_container" name="proxy_container" value="{{.ProxyContainer}}"
-             placeholder="app_container">
+      <div class="proxy-fields">
+        <label for="proxy_target">Proxy target</label>
+        <select name="proxy_target" id="proxy_target">
+          <option value="container" {{if eq .ProxyTarget "container"}}selected{{end}}>Docker container or DNS name</option>
+          <option value="host" {{if eq .ProxyTarget "host"}}selected{{end}}>Host machine</option>
+          <option value="lan" {{if eq .ProxyTarget "lan"}}selected{{end}}>LAN address</option>
+        </select>
+        <div class="upstream-address">
+          <label for="proxy_container">Container name or private IP address</label>
+          <input type="text" id="proxy_container" name="proxy_container" value="{{.ProxyContainer}}"
+                 placeholder="app_container, 192.168.1.50 or fd12::5">
+        </div>
+        <p class="hint host-hint">Host machine uses the Docker gateway. The service must accept connections from Caddy on a private interface.</p>
 
-      <label for="proxy_port">Proxy port</label>
-      <input type="text" id="proxy_port" name="proxy_port" value="{{.ProxyPort}}" placeholder="3000">
+        <label for="proxy_port">Upstream HTTP port</label>
+        <input type="text" id="proxy_port" name="proxy_port" value="{{.ProxyPort}}" placeholder="3000">
 
-      <label for="client_ip_header">Client IP header (optional)</label>
-      <input type="text" id="client_ip_header" name="client_ip_header" value="{{.ClientIPHeader}}"
-             maxlength="127" placeholder="X-Client-IP">
-      <p class="hint">Proxy services only. Caddy overwrites this upstream request header with the direct client's IP address. Leave blank to disable.</p>
+        <label for="client_ip_header">Client IP header (optional)</label>
+        <input type="text" id="client_ip_header" name="client_ip_header" value="{{.ClientIPHeader}}"
+               maxlength="127" placeholder="X-Client-IP">
+        <p class="hint">Proxy services only. Caddy overwrites this upstream request header with the direct client's IP address. Leave blank to disable.</p>
+      </div>
 
-      <label for="static_root">Static root</label>
-      <input type="text" id="static_root" name="static_root" value="{{.StaticRoot}}"
-             placeholder="/srv/sites/static.example.com">
-      <p class="hint">Static sites only. Must stay inside /srv/sites/.</p>
+      <div class="static-fields">
+        <label for="static_root">Static root</label>
+        <input type="text" id="static_root" name="static_root" value="{{.StaticRoot}}"
+               placeholder="/srv/sites/static.example.com">
+        <p class="hint">Static sites only. Must stay inside /srv/sites/.</p>
+      </div>
 
       {{if not .IsEdit}}
       <label>
-        <input type="checkbox" name="provision_db" value="on" style="width:auto">
+        <input type="checkbox" name="provision_db" value="on" {{if .ProvisionDB}}checked{{end}} style="width:auto">
         Provision an isolated project database (password shown once after creation)
       </label>
       {{end}}

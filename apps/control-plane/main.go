@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net/http"
 	"os"
 	"time"
 
@@ -162,9 +161,9 @@ func run() error {
 		DBUser: poolCfg.ConnConfig.User,
 		Env: func() []string {
 			if poolCfg.ConnConfig.Password == "" {
-				return os.Environ()
+				return []string{}
 			}
-			return append(os.Environ(), "PGPASSWORD="+poolCfg.ConnConfig.Password)
+			return []string{"PGPASSWORD=" + poolCfg.ConnConfig.Password}
 		},
 	})
 	if err != nil {
@@ -180,12 +179,11 @@ func run() error {
 		Passcode:       cfg.Passcode,
 		SessionManager: sessions,
 		Lifecycle:      lifecycle,
-		ReloadOperator: operator,
 		LogReader:      logReader,
 		Backups:        browser,
 		Dumper:         dumper,
 		Pinger:         pool,
 	})
 	slog.Info("control-plane listening", "addr", addr)
-	return http.ListenAndServe(addr, srv.Handler())
+	return srv.HTTPServer(addr).ListenAndServe()
 }

@@ -168,6 +168,7 @@ func TestCreatePersistsThenDeploys(t *testing.T) {
 
 func TestCreateCompensatesOnDeployFailure(t *testing.T) {
 	f := newLifecycleFixture(t, counterID())
+	f.op.validateOnce = true // The restored configuration validates.
 	f.op.validateErr = errValidate
 
 	_, err := f.lc.Create(context.Background(), lcProxyService("ignored"))

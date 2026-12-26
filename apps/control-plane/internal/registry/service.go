@@ -2,9 +2,6 @@
 // service validation, deterministic generated-Caddyfile text, and
 // rollback-safe deploy/remove of generated files. Per ADR-0001 the service
 // set is proxy and static only, and the interface is English-only.
-//
-// The persistence boundary (pgx) is deliberately out of this package in
-// Slice 2: no database connection, CRUD, or migration execution exists yet.
 package registry
 
 import (
@@ -51,9 +48,9 @@ type Service struct {
 	Domains []string
 	// TLSMode names the Caddy TLS snippet to import.
 	TLSMode TLSMode
-	// ProxyContainer is the upstream container name (proxy services only).
+	// ProxyContainer is the bare upstream host (proxy services only).
 	ProxyContainer string
-	// ProxyPort is the upstream container port (proxy services only).
+	// ProxyPort is the upstream HTTP port (proxy services only).
 	ProxyPort int
 	// ClientIPHeader optionally carries the direct client address to the upstream.
 	ClientIPHeader string
@@ -129,14 +126,8 @@ func (s Service) Validate() error {
 
 	switch s.Type {
 	case TypeProxy:
-		if s.ProxyContainer == "" ||
-			!containerRe.MatchString(s.ProxyContainer) ||
-			disallowedRe.MatchString(s.ProxyContainer) ||
-			strings.ContainsRune(s.ProxyContainer, 0) {
-			return fmt.Errorf("registry: invalid proxy container name %q", s.ProxyContainer)
-		}
-		if s.ProxyPort < 1 || s.ProxyPort > 65535 {
-			return fmt.Errorf("registry: proxy port %d out of range 1-65535", s.ProxyPort)
+		if err := s.validateUpstream(); err != nil {
+			return err
 		}
 		if s.StaticRoot != "" {
 			return errors.New("registry: static root must be empty for proxy services")

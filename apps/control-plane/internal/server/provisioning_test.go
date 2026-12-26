@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 	repo := newFakeServiceRepo()
 	op := &fakeCaddyOp{}
 	prov := &fakeProvisioner{}
-	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), nextTestID)
+	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), repo.nextID)
 	lc.Provisioner = prov
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -459,5 +460,35 @@ func TestCredentialPageStatesLengthCharsetAndVerifiedRoute(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("credential page guidance missing %q:\n%s", want, body)
 		}
+	}
+}
+
+func TestProvisionedCreateReportsFailedRecovery(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.op.reloadErr = os.ErrDeadlineExceeded
+	f.op.validateErrFrom = 3
+	f.op.validateErr = os.ErrInvalid
+	token := sessionTokenFrom(t, login(t, f.srv, testPasscode))
+	csrf, err := f.srv.sessions.CSRFToken(token, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services", provisionForm())
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "Manual inspection") || strings.Contains(rec.Body.String(), "no partial state") || len(f.op.calls) != 3 {
+		t.Errorf("failed rollback: status %d, calls %v, response %s", rec.Code, f.op.calls, rec.Body.String())
+	}
+}
+
+func TestFailedRegistryInsertDoesNotClaimProvisioningRollback(t *testing.T) {
+	f := newProvisioningFixture(t)
+	f.repo.createErr = context.DeadlineExceeded
+	token := sessionTokenFrom(t, login(t, f.srv, testPasscode))
+	csrf, err := f.srv.sessions.CSRFToken(token, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services", provisionForm())
+	if rec.Code != http.StatusInternalServerError || f.prov.calls != 0 || strings.Contains(rec.Body.String(), "no partial state") || strings.Contains(rec.Body.String(), "has been removed") {
+		t.Fatalf("unconfirmed registry outcome reported as rolled back: %s", rec.Body.String())
 	}
 }

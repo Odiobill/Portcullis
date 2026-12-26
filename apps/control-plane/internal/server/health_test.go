@@ -72,3 +72,10 @@ func TestHealthzIsUnauthenticated(t *testing.T) {
 		t.Fatal("/healthz must not redirect to the login page; healthchecks carry no session")
 	}
 }
+
+func TestHTTPServerBoundsConnections(t *testing.T) {
+	srv := newHealthServer(nil).HTTPServer(":8080")
+	if srv.ReadHeaderTimeout <= 0 || srv.ReadTimeout <= 0 || srv.WriteTimeout <= 0 || srv.IdleTimeout <= 0 {
+		t.Fatal("unbounded HTTP connection")
+	}
+}

@@ -5,7 +5,7 @@ The Go replacement control plane (ADR-0001). Slice 1 provides:
 - An English, server-rendered login page.
 - Owner passcode login (`POST /login`).
 - An authenticated placeholder dashboard (`GET /dashboard`).
-- Logout (`POST /logout`) that clears and invalidates the session.
+- Logout (`POST /logout`) that checks a session-bound CSRF token before revoking the session.
 
 Sessions are expiring HMAC-SHA256-signed tokens (ADR-0002); a bare or
 predictable cookie value never authorizes a request.
@@ -119,8 +119,8 @@ five minutes (in-memory limiter; resets on process restart; rejected
 attempts never consume quota). Successful starts stream
 `application/octet-stream` with safe attachment disposition; the child
 process is terminated on client disconnect, and post-header process
-failures are logged without secrets and never claimed as completed
-dumps. No bearer-token authentication exists.
+failures are logged without secrets and abort the HTTP response so a
+partial archive cannot appear complete. No bearer-token authentication exists.
 
 ## Compose runtime wiring (Slice 5)
 
@@ -175,6 +175,28 @@ Secrets are supplied via the environment only; they never appear in logs,
 arguments, or source fixtures. The Docker image (`Dockerfile`) is a static
 CGO-disabled Go build on Alpine with the `caddy` binary (validate/reload)
 and a version-matched `postgresql18-client` (`pg_dump`) installed.
+
+## Routing and recovery
+
+The [proxy target guide](../../README.md#reverse-proxy-targets) covers
+Docker names, the Docker host and private network addresses. Proxy targets
+share the existing `proxy_container` and `proxy_port` columns. The address
+is stored without brackets. The generator adds IPv6 brackets when joining
+the port. The target selector is derived from the stored address.
+
+All mutations and manual Caddy reloads pass through a single process-local
+gate. Queued work honors request cancellation. Recovery after a failed
+deployment uses an independent, bounded registry context. Restoring a file,
+validating the restored configuration or reloading it can all fail, and
+each failure requires manual inspection. Recovery never reloads a
+configuration that failed validation.
+
+The HTTP server allows 5 seconds for headers, 20 seconds to read a request,
+3 minutes for ordinary response writes and 1 minute of idle time. Authenticated
+dashboard operations have a 90-second context. Backup downloads and dumps
+have separate one-hour limits. Each Caddy command has a 15-second deadline
+independent of client cancellation so recovery can finish. The production
+runner discards raw CLI diagnostics to keep provider credentials out of logs.
 
 ## Optional upstream client IP header
 

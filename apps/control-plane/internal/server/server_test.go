@@ -183,10 +183,23 @@ func TestLogoutClearsAndInvalidatesSession(t *testing.T) {
 		}
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
-	req.AddCookie(&http.Cookie{Name: session.CookieName, Value: token})
-	rec2 := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec2, req)
+	f := &serviceFixture{srv: s}
+	page := authedGet(t, f, token, "/dashboard").Body.String()
+	_, logout, _ := strings.Cut(page, `action="/logout"`)
+	logout, _, _ = strings.Cut(logout, "</form>")
+	// Submit the rendered token, which includes its issuance time.
+	_, field, _ := strings.Cut(logout, `name="csrf_token" value="`)
+	csrf, _, _ := strings.Cut(field, `"`)
+	if csrf == "" {
+		t.Fatal("sign-out form missing session CSRF token")
+	}
+	for _, invalid := range []string{"", "invalid"} {
+		res := authedPost(t, f, token, invalid, "/logout", nil)
+		if res.Code != http.StatusForbidden || len(res.Result().Cookies()) != 0 || s.sessions.Verify(token, time.Now()) != nil {
+			t.Fatal("invalid logout request affected the session")
+		}
+	}
+	rec2 := authedPost(t, f, token, csrf, "/logout", nil)
 
 	var clearCookie *http.Cookie
 	for _, c := range rec2.Result().Cookies() {

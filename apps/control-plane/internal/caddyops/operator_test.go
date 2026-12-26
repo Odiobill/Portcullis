@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeRunner records commands and never executes anything.
@@ -175,5 +176,48 @@ func TestNewOperatorRejectsEmptyExplicitValues(t *testing.T) {
 		if _, err := NewOperator(cfg); err == nil {
 			t.Errorf("whitespace-only configuration %+v accepted", cfg)
 		}
+	}
+}
+
+type deadlineRunner struct{ t *testing.T }
+
+func (d deadlineRunner) Run(ctx context.Context, name string, args ...string) (string, string, error) {
+	until, ok := ctx.Deadline()
+	if !ok || time.Until(until) <= 0 || time.Until(until) > time.Minute {
+		d.t.Errorf("unbounded %s", args[0])
+	}
+	return "", "", nil
+}
+
+func TestCaddyCommandsHaveDeadlines(t *testing.T) {
+	op, err := NewOperator(Config{Runner: deadlineRunner{t}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Reload(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLIEnvironmentExcludesOwnerAndDatabaseSettings(t *testing.T) {
+	t.Setenv("PORTCULLIS_DOMAIN", "dashboard.example.test")
+	t.Setenv("PORTCULLIS_DATABASE_URL", "unused")
+	t.Setenv("PORTCULLIS_PASSCODE", "unused")
+	t.Setenv("PORTCULLIS_SESSION_SECRET", "unused")
+	env := execRunner{}.environment()
+	found := false
+	for _, entry := range env {
+		if entry == "PORTCULLIS_DOMAIN=dashboard.example.test" {
+			found = true
+		}
+		if strings.HasPrefix(entry, "PORTCULLIS_") && !strings.HasPrefix(entry, "PORTCULLIS_DOMAIN=") {
+			t.Fatal("Caddy inherits private settings")
+		}
+	}
+	if !found {
+		t.Fatal("Caddy lost its domain")
 	}
 }

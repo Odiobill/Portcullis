@@ -19,6 +19,7 @@ import (
 
 // fakeDumpCommander records dump process starts without executing anything.
 type fakeDumpCommander struct {
+	deadline    time.Time
 	mu          sync.Mutex
 	starts      int
 	lastArgs    []string
@@ -28,9 +29,10 @@ type fakeDumpCommander struct {
 	streamErr   error
 }
 
-func (f *fakeDumpCommander) Start(_ context.Context, name string, args []string, env []string) (io.ReadCloser, func() error, func(), error) {
+func (f *fakeDumpCommander) Start(ctx context.Context, name string, args []string, env []string) (io.ReadCloser, func() error, func(), error) {
 	f.mu.Lock()
 	f.starts++
+	f.deadline, _ = ctx.Deadline()
 	f.lastArgs = args
 	f.lastEnv = env
 	f.mu.Unlock()
@@ -69,7 +71,7 @@ func newDumpFixture(t *testing.T, cfgErr func(*fakeDumpCommander)) *dumpFixture 
 	repo := newFakeServiceRepo()
 	op := &fakeCaddyOp{}
 	prov := &fakeProvisioner{}
-	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), nextTestID)
+	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), repo.nextID)
 	lc.Provisioner = prov
 	cmd := &fakeDumpCommander{}
 	if cfgErr != nil {
@@ -356,4 +358,34 @@ func TestDumpRejectsInconsistentDBIdentity(t *testing.T) {
 		t.Errorf("process started despite inconsistent identity: %d", f.cmd.starts)
 	}
 	assertNoDumpEffects(t, f, before)
+}
+
+func TestDumpHasExtendedDeadlineAndNarrowEnvironment(t *testing.T) {
+	t.Setenv("PORTCULLIS_PASSCODE", testPasscode)
+	f := newDumpFixture(t, nil)
+	token, csrf, id := f.provisionedSessionAndCSRF(t)
+	rec := authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services/"+id+"/dump", nil)
+	if rec.Code != 200 {
+		t.Fatal(rec.Code)
+	}
+	if f.cmd.deadline.IsZero() || time.Until(f.cmd.deadline) < 5*time.Minute {
+		t.Error("dump must have its own longer deadline")
+	}
+	for _, entry := range f.cmd.lastEnv {
+		if strings.HasPrefix(entry, "PORTCULLIS_") {
+			t.Error("owner settings passed to dump")
+			break
+		}
+	}
+}
+
+func TestTimedOutDumpAbortsPartialResponse(t *testing.T) {
+	f := newDumpFixture(t, func(cmd *fakeDumpCommander) { cmd.streamErr = context.DeadlineExceeded })
+	token, csrf, id := f.provisionedSessionAndCSRF(t)
+	defer func() {
+		if got := recover(); got != http.ErrAbortHandler {
+			t.Fatalf("expected connection abort after partial dump, got %v", got)
+		}
+	}()
+	authedPost(t, &serviceFixture{srv: f.srv}, token, csrf, "/services/"+id+"/dump", nil)
 }

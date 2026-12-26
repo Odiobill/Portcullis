@@ -11,8 +11,9 @@ import (
 // fakeOperator is an injected validate/reload double: it records calls and
 // can be told to fail specific operations. It never executes Caddy.
 type fakeOperator struct {
-	validateErr error
-	reloadErr   error
+	validateOnce bool
+	validateErr  error
+	reloadErr    error
 	// validateErrFrom, when > 0, applies validateErr only from that 1-based
 	// call onward (0 = immediately). Used to fail only restore attempts.
 	validateErrFrom int
@@ -22,7 +23,11 @@ type fakeOperator struct {
 func (f *fakeOperator) Validate() error {
 	f.calls = append(f.calls, "validate")
 	if f.validateErr != nil && (f.validateErrFrom == 0 || len(f.calls) >= f.validateErrFrom) {
-		return f.validateErr
+		err := f.validateErr
+		if f.validateOnce {
+			f.validateErr = nil
+		}
+		return err
 	}
 	return nil
 }
@@ -173,9 +178,12 @@ func TestDeployRollbackValidateFailNoPriorFile(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(st.dir, "svc-alpha.caddy")); !os.IsNotExist(statErr) {
 		t.Error("failed deploy without prior file must leave no generated file")
 	}
-	// Rollback attempted to restore active config: validate+reload again.
-	if strings.Join(op.calls, ",") != "validate,validate,reload" {
-		t.Errorf("operator calls = %v, want [validate validate reload]", op.calls)
+	// Recovery validation failed. A second reload must never run.
+	if !errors.Is(err, ErrCompensationFailed) {
+		t.Error("recovery validation failure was lost")
+	}
+	if strings.Join(op.calls, ",") != "validate,validate" {
+		t.Errorf("operator calls = %v, want [validate validate]", op.calls)
 	}
 }
 
@@ -213,6 +221,9 @@ func TestDeployRollbackReloadFailNoPriorFile(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(st.dir, "svc-alpha.caddy")); !os.IsNotExist(statErr) {
 		t.Error("failed deploy without prior file must leave no generated file")
+	}
+	if !errors.Is(err, ErrCompensationFailed) {
+		t.Error("recovery reload failure was lost")
 	}
 	if strings.Join(op.calls, ",") != "validate,reload,validate,reload" {
 		t.Errorf("operator calls = %v, want [validate reload validate reload]", op.calls)
@@ -280,8 +291,11 @@ func TestRemoveRollbackValidateFail(t *testing.T) {
 	if got := readFile(t, path); got != before {
 		t.Errorf("file not restored after failed remove\n--- got ---\n%s\n--- want ---\n%s", got, before)
 	}
-	if strings.Join(op.calls, ",") != "validate,validate,reload" {
-		t.Errorf("operator calls = %v, want [validate validate reload]", op.calls)
+	if !errors.Is(err, ErrCompensationFailed) {
+		t.Error("recovery validation failure was lost")
+	}
+	if strings.Join(op.calls, ",") != "validate,validate" {
+		t.Errorf("operator calls = %v, want [validate validate]", op.calls)
 	}
 }
 
@@ -303,6 +317,9 @@ func TestRemoveRollbackReloadFail(t *testing.T) {
 	if got := readFile(t, path); got != before {
 		t.Errorf("file not restored after failed remove\n--- got ---\n%s\n--- want ---\n%s", got, before)
 	}
+	if !errors.Is(err, ErrCompensationFailed) {
+		t.Error("recovery reload failure was lost")
+	}
 	if strings.Join(op.calls, ",") != "validate,reload,validate,reload" {
 		t.Errorf("operator calls = %v, want [validate reload validate reload]", op.calls)
 	}
@@ -316,5 +333,36 @@ func TestRemoveNoopWhenFileAbsent(t *testing.T) {
 	}
 	if len(op.calls) != 0 {
 		t.Errorf("operator must not run when there is nothing to remove, calls = %v", op.calls)
+	}
+}
+
+// Simulate a filesystem failure confined to the temporary generated directory.
+type brokenRestore struct {
+	path        string
+	validations int
+}
+
+func (op *brokenRestore) Validate() error {
+	op.validations++
+	if err := os.Mkdir(op.path+".tmp", 0700); err != nil {
+		return err
+	}
+	return errValidate
+}
+func (op *brokenRestore) Reload() error { return errReload }
+
+func TestRestoreWriteFailureDemandsInspection(t *testing.T) {
+	st := newTestStore(t, &fakeOperator{})
+	s := proxyService()
+	if err := st.Deploy(s); err != nil {
+		t.Fatal(err)
+	}
+	op := &brokenRestore{path: filepath.Join(st.dir, s.ID+".caddy")}
+	st.op = op
+	s.ProxyPort = 9090
+	err := st.Deploy(s)
+	var comp *CompensationError
+	if !errors.As(err, &comp) || !errors.Is(comp.Primary, errValidate) || comp.Compensate == nil || op.validations != 1 {
+		t.Fatalf("restore failure lost or invalid file reapplied: %v", err)
 	}
 }

@@ -251,3 +251,21 @@ func TestGenerateRejectsInvalidService(t *testing.T) {
 		t.Error("generated output leaked injected directive")
 	}
 }
+
+func TestUnsafeProxyEndpointsRejectedBeforeGeneration(t *testing.T) {
+	for _, host := range []string{"localhost", "127.0.0.1", "0.0.0.0", "::1", "169.254.169.254", "8.8.8.8", "::ffff:127.0.0.1", "10.2.999.3", "CADDY", "portcullis-admin", "control_plane", "portcullis_db", "portcullis_control_plane", "portcullis_caddy", "localhost.", "appK"} {
+		s := validProxyService()
+		s.ProxyContainer = host
+		if _, err := GenerateSiteBlock(s); err == nil {
+			t.Errorf("accepted %q", host)
+		}
+	}
+	for _, host := range []string{"host.docker.internal", "app", "10.0.0.2"} {
+		s := validProxyService()
+		s.ProxyContainer = host
+		s.ProxyPort = 2019
+		if _, err := GenerateSiteBlock(s); err == nil {
+			t.Errorf("accepted admin port on %q", host)
+		}
+	}
+}

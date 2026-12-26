@@ -25,7 +25,10 @@
 <body>
   <header>
     <h1>Portcullis Dashboard</h1>
-    <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+    <form method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+      <button type="submit">Sign out</button>
+    </form>
   </header>
   <main>
     {{if .ReloadStatus}}
@@ -45,7 +48,7 @@
           <td>{{.Type}}</td>
           <td>{{range .Domains}}{{.}} {{end}}</td>
           <td>{{.TLSMode}}</td>
-          <td>{{if eq (print .Type) "proxy"}}{{.ProxyContainer}}:{{.ProxyPort}}{{else}}{{.StaticRoot}}{{end}}</td>
+          <td>{{if eq (print .Type) "proxy"}}{{if eq .ProxyTarget "host"}}Host{{else if eq .ProxyTarget "lan"}}LAN{{else}}Docker{{end}} · {{.ProxyAddress}}{{else}}{{.StaticRoot}}{{end}}</td>
           <td>
             <a href="/services/{{.ID}}/edit">Edit</a>
             {{if .DBName}}

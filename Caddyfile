@@ -36,7 +36,7 @@
 }
 
 (route53_tls) {
-  # Uses IAM role — no credentials needed
+  # Uses an IAM role or explicitly configured Route 53 credentials
   tls {
     dns route53
   }
@@ -66,9 +66,9 @@
   # Import global TLS settings
   import global_{$CADDY_TLS_MODE:acme}
 
-  # Admin API reachable from within the Docker network
-  admin :2019 {
-    origins localhost:2019 caddy:2019
+  # Bind exclusively to the management network alias. The CLI uses caddy:2019.
+  admin portcullis-admin:2019 {
+    origins caddy:2019 portcullis-admin:2019
   }
 
   # File-based logs are consumed read-only by the Go control-plane viewer.

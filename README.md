@@ -5,7 +5,7 @@ Portcullis is a secure control plane for public servers hosting multiple service
 ## Features
 
 - **Go Control Plane**: Server-rendered, English-only owner dashboard (`apps/control-plane`) with cryptographically verifiable expiring sessions (ADR-0002).
-- **Service Management**: Register proxy (Docker containers) and static-file services via the authenticated dashboard, protected by session-bound CSRF.
+- **Service Management**: Register HTTP proxies for containers, host processes and LAN services, plus static sites, via the authenticated dashboard, protected by session-bound CSRF.
 - **Multi-Domain Support**: Map multiple hostnames/domains to a single upstream service with automatic SSL.
 - **Generated Caddyfiles**: Services are written to `sites/generated/<service-id>.caddy`, validated, then Caddy is reloaded with rollback safety.
 - **Manual Operator Config**: Operator-owned Caddy blocks live in `sites/manual/*.caddy` and are never modified by Portcullis (read-only to the control plane).
@@ -18,6 +18,54 @@ Portcullis is a secure control plane for public servers hosting multiple service
 - **Container Healthchecks**: Core containers monitored with Docker healthchecks (`caddy version`, `/healthz` (database-backed), `pg_isready`). The control plane starts only after migrations completed successfully.
 - **Resource Limits**: Configured `mem_limit` and `cpus` on all containers to prevent runaway processes.
 - **Log Rotation**: Docker `json-file` driver with `max-size: 10m, max-file: 3` on all containers.
+
+## Reverse proxy targets
+
+In **Add service** or **Edit service**, choose **Reverse proxy**, select an
+upstream, and enter its HTTP port separately. TLS mode controls the public
+site. Caddy uses plain HTTP to the upstream, including on port 443.
+
+| Target | Address field | Example upstream |
+|---|---|---|
+| Docker container or DNS name | Name resolvable by Caddy | `web_app:3000` |
+| Host machine | Leave empty, enter only the port | `host.docker.internal:8080` |
+| LAN address | Private IPv4 or unique-local IPv6, without brackets | `192.168.1.50:9000` or `[fd12::5]:9000` |
+
+For **Host machine**, Compose maps `host.docker.internal` to Docker's
+[host gateway](https://docs.docker.com/reference/cli/dockerd/#configure-host-gateway-ip)
+in the Caddy container. On Linux, bind the application to a private address
+reachable through that gateway and restrict incoming traffic to the intended
+Caddy peer. A listener bound only to host loopback is unreachable from a
+bridge container. No new public port is required.
+
+For **LAN address**, ensure Caddy has a route to the device and the device
+allows connections from the gateway. IPv6 requires IPv6 connectivity.
+Only publish HTTP services intended for public access. The dashboard rejects
+loopback and public IP literals, known management names and port 2019. DNS
+names are resolved by Caddy at request time, so use trusted names and enforce
+network access with firewall rules. A successful save validates the Caddy
+configuration and does not probe the upstream.
+
+### Upgrade notes
+
+- The existing registry column holds all three target forms. No migration
+  is required for these changes. Review existing targets against the rules
+  above before editing. Existing generated files are left in place.
+- Upgrade the Compose definition, root Caddyfile and control-plane image
+  together. The gateway needs its new private network alias and host mapping.
+  A dashboard reload alone cannot change container networking.
+- The gateway and validation CLI receive an explicit set of domain, TLS and
+  DNS provider settings. Check any custom manual snippets for dependencies
+  on additional environment variables before rollout. The dashboard owner
+  and registry credentials stay out of both Caddy environments.
+- For Route 53, IAM roles need no change. If you previously supplied AWS keys
+  in `.env`, use `PORTCULLIS_ROUTE53_ACCESS_KEY_ID`,
+  `PORTCULLIS_ROUTE53_SECRET_ACCESS_KEY` and, for temporary credentials,
+  `PORTCULLIS_ROUTE53_SESSION_TOKEN`. Compose maps these to the AWS names
+  inside the containers so unrelated shell credentials stay private.
+- Run a single control-plane instance per generated directory. Changes and
+  manual reloads are serialized in that process. If recovery fails, inspect
+  the registry, generated files and active configuration before retrying.
 
 ## Client IP headers and HTTP/3
 

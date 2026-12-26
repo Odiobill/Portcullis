@@ -52,16 +52,24 @@ func TestComposeBackupSidecarReceivesOnlyItsOwnConfiguration(t *testing.T) {
 func TestComposePreservesGatewayAndControlPlaneEnvironment(t *testing.T) {
 	compose := deployBoundary(t, "docker-compose.yml")
 
+	shared, _, ok := strings.Cut(compose, "\nservices:")
+	if !ok || !strings.Contains(shared, "&gateway_environment") {
+		t.Fatal("missing shared explicit gateway environment")
+	}
 	for _, svc := range []string{"caddy", "control_plane"} {
 		block := serviceBlock(t, compose, svc)
-		if !strings.Contains(block, "env_file:") || !strings.Contains(block, "- .env") {
-			t.Errorf("%s must keep env_file: .env for Caddy DNS-01 expansion", svc)
+		if strings.Contains(block, "env_file:") || !strings.Contains(block, "*gateway_environment") {
+			t.Errorf("%s must use the same explicit Caddy settings", svc)
 		}
 	}
-	caddy := serviceBlock(t, compose, "caddy")
-	for _, want := range []string{"NAMECHEAP_API_KEY=", "CLOUDFLARE_API_TOKEN=", "CADDY_DNS_PROVIDER="} {
-		if !strings.Contains(caddy, want) {
-			t.Errorf("caddy environment must keep %q", want)
+	for _, key := range []string{"PORTCULLIS_DOMAIN", "CADDY_TLS_MODE", "NAMECHEAP_API_KEY", "NAMECHEAP_API_USER", "CLOUDFLARE_API_TOKEN", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		if !strings.Contains(shared, key+":") {
+			t.Errorf("missing gateway setting %s", key)
+		}
+	}
+	for _, key := range []string{"DB_PASSWORD", "PORTCULLIS_DATABASE_URL", "PORTCULLIS_SESSION_SECRET", "PORTCULLIS_PASSCODE"} {
+		if strings.Contains(shared+serviceBlock(t, compose, "caddy"), key) {
+			t.Errorf("gateway must not receive %s", key)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"portcullis/control-plane/internal/caddyops"
@@ -17,8 +18,7 @@ import (
 	"portcullis/control-plane/internal/session"
 )
 
-// opsFixture wires a server with a reload operator, a log reader, and no
-// lifecycle (service management stays covered by the other fixtures).
+// opsFixture wires a server with a reload operator, a log reader, and a lifecycle (service management stays covered by the other fixtures).
 type opsFixture struct {
 	srv    *Server
 	op     *fakeCaddyOp
@@ -46,7 +46,7 @@ func newOpsFixture(t *testing.T, logContent string) *opsFixture {
 	srv := New(Config{
 		Passcode:       testPasscode,
 		SessionManager: mgr,
-		ReloadOperator: op,
+		Lifecycle:      registry.NewLifecycle(newFakeServiceRepo(), registry.NewStore(t.TempDir(), op), nil),
 		LogReader:      reader,
 	})
 	return &opsFixture{srv: srv, op: op, logDir: logDir}
@@ -272,12 +272,12 @@ func TestReloadAndLogsDoNotWeakenLifecycleBehavior(t *testing.T) {
 	}
 	repo := newFakeServiceRepo()
 	op := &fakeCaddyOp{}
-	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), nextTestID)
+	lc := registry.NewLifecycle(repo, registry.NewStore(filepath.Join(t.TempDir(), "generated"), op), repo.nextID)
 	reader, err := caddyops.NewLogReader(filepath.Join(t.TempDir(), "portcullis.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc, ReloadOperator: op, LogReader: reader})
+	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc, LogReader: reader})
 
 	// No session → redirect, no effects.
 	req := httptest.NewRequest(http.MethodPost, "/services", strings.NewReader(url.Values{}.Encode()))
@@ -298,4 +298,49 @@ func TestReloadAndLogsDoNotWeakenLifecycleBehavior(t *testing.T) {
 	if len(repo.calls) != 0 || len(op.calls) != 0 {
 		t.Errorf("lifecycle effects leaked: repo=%v op=%v", repo.calls, op.calls)
 	}
+}
+
+type pausingOperator struct {
+	started, resume chan struct{}
+	calls           int
+}
+
+func (op *pausingOperator) Validate() error {
+	op.calls++
+	if op.calls == 1 {
+		close(op.started)
+		<-op.resume
+	}
+	return nil
+}
+func (op *pausingOperator) Reload() error { return nil }
+
+func TestDashboardReloadWaitsForServiceDeployment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newServiceFixture(t)
+		op := &pausingOperator{started: make(chan struct{}), resume: make(chan struct{})}
+		f.srv.lifecycle = registry.NewLifecycle(f.repo, registry.NewStore(f.genDir, op), f.repo.nextID)
+		token := sessionTokenFrom(t, login(t, f.srv, testPasscode))
+		csrf, err := f.mgr.CSRFToken(token, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan int, 2)
+		go func() { done <- authedPost(t, f, token, csrf, "/services", proxyForm()).Code }()
+		<-op.started
+		go func() { done <- authedPost(t, f, token, csrf, "/caddy/reload", nil).Code }()
+		synctest.Wait()
+		if op.calls != 1 {
+			t.Error("manual reload saw uncommitted configuration")
+		}
+		close(op.resume)
+		for range 2 {
+			if code := <-done; code != http.StatusSeeOther {
+				t.Errorf("status %d", code)
+			}
+		}
+		if op.calls != 2 {
+			t.Fatal("expected queued reload to run")
+		}
+	})
 }

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,9 +41,10 @@ func (f *fakeCaddyOp) Reload() error {
 
 // fakeServiceRepo is an in-memory repository double with injectable failures.
 type fakeServiceRepo struct {
-	services map[string]registry.Service
-	order    []string
-	calls    []string
+	listDeadline time.Time
+	services     map[string]registry.Service
+	order        []string
+	calls        []string
 
 	createErr, updateErr, deleteErr, getErr, listErr error
 }
@@ -100,7 +102,8 @@ func (f *fakeServiceRepo) Get(_ context.Context, id string) (registry.Service, e
 	return s, nil
 }
 
-func (f *fakeServiceRepo) List(_ context.Context) ([]registry.Service, error) {
+func (f *fakeServiceRepo) List(ctx context.Context) ([]registry.Service, error) {
+	f.listDeadline, _ = ctx.Deadline()
 	f.calls = append(f.calls, "list")
 	if f.listErr != nil {
 		return nil, f.listErr
@@ -114,11 +117,9 @@ func (f *fakeServiceRepo) List(_ context.Context) ([]registry.Service, error) {
 	return out, nil
 }
 
-var idCounter int
-
-func nextTestID() string {
-	idCounter++
-	return "svc-test0000" + string(rune('a'+idCounter-1))
+func (f *fakeServiceRepo) nextID() string {
+	// The fixture keeps creation order even after deletion. Start at "a".
+	return "svc-test0000" + strconv.FormatInt(int64(10+len(f.order)), 36)
 }
 
 type serviceFixture struct {
@@ -139,8 +140,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	op := &fakeCaddyOp{}
 	genDir := filepath.Join(t.TempDir(), "generated")
 	store := registry.NewStore(genDir, op)
-	lc := registry.NewLifecycle(repo, store, nextTestID)
-	idCounter = 0
+	lc := registry.NewLifecycle(repo, store, repo.nextID)
 	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc})
 	return &serviceFixture{srv: srv, repo: repo, op: op, mgr: mgr, genDir: genDir}
 }
@@ -381,7 +381,7 @@ func TestServiceMutationsRejectExpiredCSRF(t *testing.T) {
 	repo := newFakeServiceRepo()
 	op := &fakeCaddyOp{}
 	genDir := filepath.Join(t.TempDir(), "generated")
-	lc := registry.NewLifecycle(repo, registry.NewStore(genDir, op), nextTestID)
+	lc := registry.NewLifecycle(repo, registry.NewStore(genDir, op), repo.nextID)
 	clock := time.Now()
 	srv := New(Config{Passcode: testPasscode, SessionManager: mgr, Lifecycle: lc, Now: func() time.Time { return clock }})
 
@@ -546,5 +546,14 @@ func TestDashboardWithoutLifecycleStaysAvailable(t *testing.T) {
 	srv.Handler().ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "not available") {
 		t.Errorf("foundation dashboard must remain usable without a lifecycle, status = %d", rec2.Code)
+	}
+}
+
+func TestDashboardBoundsRegistryWork(t *testing.T) {
+	f := newServiceFixture(t)
+	token := sessionTokenFrom(t, login(t, f.srv, testPasscode))
+	rec := authedGet(t, f, token, "/dashboard")
+	if rec.Code != 200 || f.repo.listDeadline.IsZero() || time.Until(f.repo.listDeadline) > 2*time.Minute {
+		t.Error("dashboard registry query needs a deadline")
 	}
 }

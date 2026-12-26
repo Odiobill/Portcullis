@@ -9,8 +9,8 @@ import (
 	"portcullis/control-plane/internal/provision"
 )
 
-// defaultCompensationTimeout bounds the independent registry/Caddy
-// compensation context used after a provisioning failure.
+// defaultCompensationTimeout bounds the independent registry work
+// after a file mutation. Caddy commands have their own time limits.
 const defaultCompensationTimeout = 10 * time.Second
 
 // CompensationError reports an operation failure whose compensation also
@@ -37,6 +37,10 @@ func (e *CompensationError) Unwrap() error { return e.Primary }
 var ErrCompensationFailed = errors.New("registry: compensation failed")
 
 func (e *CompensationError) Is(target error) bool { return target == ErrCompensationFailed }
+
+// ErrProvisioningRolledBack marks a provisioning failure only after both
+// the provisioner and service lifecycle have finished cleanup.
+var ErrProvisioningRolledBack = errors.New("registry: provisioning rolled back")
 
 // ErrProvisionedService is returned when an operation would affect a
 // service that carries provisioned database identifiers, but the operation
@@ -67,14 +71,17 @@ type Provisioner interface {
 // success. sites/manual is never touched: the Store is scoped to the
 // generated directory only.
 type Lifecycle struct {
-	repo  ServiceRepository
-	store *Store
-	newID func() string
+	// All sites share one Caddy configuration. Hold this gate from the first
+	// registry read through deployment and any compensation, even across IDs.
+	mutations chan struct{}
+	repo      ServiceRepository
+	store     *Store
+	newID     func() string
 	// Provisioner, when set, enables opt-in project database provisioning
 	// during creation.
 	Provisioner Provisioner
-	// CompensationTimeout bounds the independent compensation context used
-	// after a provisioning failure; zero selects the default.
+	// CompensationTimeout bounds registry cleanup after deployment or
+	// removal. Zero selects the default.
 	CompensationTimeout time.Duration
 }
 
@@ -82,9 +89,33 @@ type Lifecycle struct {
 // service IDs; nil selects the built-in cryptographic generator.
 func NewLifecycle(repo ServiceRepository, store *Store, newID func() string) *Lifecycle {
 	if newID == nil {
-		return &Lifecycle{repo: repo, store: store, newID: defaultNewID}
+		newID = defaultNewID
 	}
-	return &Lifecycle{repo: repo, store: store, newID: newID}
+	return &Lifecycle{repo: repo, store: store, newID: newID, mutations: make(chan struct{}, 1)}
+}
+
+func (l *Lifecycle) lock(ctx context.Context) error {
+	select {
+	case l.mutations <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			l.unlock()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *Lifecycle) unlock() { <-l.mutations }
+
+// Reload waits for in-flight file and registry changes before reading disk.
+func (l *Lifecycle) Reload(ctx context.Context) error {
+	if err := l.lock(ctx); err != nil {
+		return err
+	}
+	defer l.unlock()
+	return l.store.apply()
 }
 
 func defaultNewID() string {
@@ -116,27 +147,48 @@ func prepare(s Service) (Service, error) {
 // ignored), persists the service, and deploys its generated Caddyfile. If
 // deployment fails, the freshly persisted record is removed.
 func (l *Lifecycle) Create(ctx context.Context, s Service) (Service, error) {
+	if err := l.lock(ctx); err != nil {
+		return Service{}, err
+	}
+	defer l.unlock()
+
 	s.ID = l.newID()
 	prepared, err := prepare(s)
 	if err != nil {
 		return Service{}, err
 	}
-	if err := l.repo.Create(ctx, prepared); err != nil {
-		return Service{}, err
-	}
-	if err := l.store.Deploy(prepared); err != nil {
-		if cerr := l.repo.Delete(ctx, prepared.ID); cerr != nil {
-			return Service{}, &CompensationError{Operation: "create", Primary: err, Compensate: cerr}
-		}
+	if err := l.createAndDeploy(ctx, prepared); err != nil {
 		return Service{}, err
 	}
 	return prepared, nil
+}
+
+// createAndDeploy runs under the caller's mutation lock for both kinds
+// of creation. A disconnected client must not cancel registry cleanup.
+func (l *Lifecycle) createAndDeploy(ctx context.Context, prepared Service) error {
+	if err := l.repo.Create(ctx, prepared); err != nil {
+		return err
+	}
+	if err := l.store.Deploy(prepared); err != nil {
+		cctx, cancel := l.compensationContext(ctx)
+		defer cancel()
+		if cerr := l.repo.Delete(cctx, prepared.ID); cerr != nil {
+			return &CompensationError{Operation: "create", Primary: err, Compensate: cerr}
+		}
+		return err
+	}
+	return nil
 }
 
 // Edit persists changes to an existing service and redeploys its generated
 // Caddyfile. The prior record is preserved; if deployment fails, the prior
 // record is restored.
 func (l *Lifecycle) Edit(ctx context.Context, s Service) (Service, error) {
+	if err := l.lock(ctx); err != nil {
+		return Service{}, err
+	}
+	defer l.unlock()
+
 	prepared, err := prepare(s)
 	if err != nil {
 		return Service{}, err
@@ -155,7 +207,9 @@ func (l *Lifecycle) Edit(ctx context.Context, s Service) (Service, error) {
 		return Service{}, err
 	}
 	if err := l.store.Deploy(prepared); err != nil {
-		if cerr := l.repo.Update(ctx, prior); cerr != nil {
+		cctx, cancel := l.compensationContext(ctx)
+		defer cancel()
+		if cerr := l.repo.Update(cctx, prior); cerr != nil {
 			return Service{}, &CompensationError{Operation: "edit", Primary: err, Compensate: cerr}
 		}
 		return Service{}, err
@@ -169,6 +223,11 @@ func (l *Lifecycle) Edit(ctx context.Context, s Service) (Service, error) {
 // fail closed before any effect: automatic database decommissioning is not
 // implemented and deleting the record would orphan the database.
 func (l *Lifecycle) Delete(ctx context.Context, id string) (Service, error) {
+	if err := l.lock(ctx); err != nil {
+		return Service{}, err
+	}
+	defer l.unlock()
+
 	if err := validateID(id); err != nil {
 		return Service{}, err
 	}
@@ -179,7 +238,10 @@ func (l *Lifecycle) Delete(ctx context.Context, id string) (Service, error) {
 	if prior.DBName != "" || prior.DBUser != "" {
 		return prior, fmt.Errorf("%w", ErrProvisionedService)
 	}
-	return prior, l.deleteUnchecked(ctx, prior, id)
+	if err := ctx.Err(); err != nil {
+		return prior, err
+	}
+	return prior, l.deleteUnchecked(ctx, prior)
 }
 
 // deleteUnchecked performs the Caddyfile-removal-then-record-delete with
@@ -187,11 +249,16 @@ func (l *Lifecycle) Delete(ctx context.Context, id string) (Service, error) {
 // unprovisioned services and for internal compensation of a partially
 // provisioned creation (where removing the just-created database-less
 // record is the required cleanup).
-func (l *Lifecycle) deleteUnchecked(ctx context.Context, prior Service, id string) error {
-	if err := l.store.Remove(id); err != nil {
+func (l *Lifecycle) deleteUnchecked(ctx context.Context, prior Service) error {
+	if err := l.store.Remove(prior.ID); err != nil {
 		return err
 	}
-	if err := l.repo.Delete(ctx, id); err != nil {
+	// Once removal is active, finish the registry change independently of
+	// the request. Start the budget here so validation and reload cannot
+	// consume the database cleanup deadline.
+	cctx, cancel := l.compensationContext(ctx)
+	defer cancel()
+	if err := l.repo.Delete(cctx, prior.ID); err != nil {
 		if rerr := l.store.Deploy(prior); rerr != nil {
 			return &CompensationError{Operation: "delete", Primary: err, Compensate: rerr}
 		}
@@ -222,6 +289,11 @@ func (l *Lifecycle) Get(ctx context.Context, id string) (Service, error) {
 // and is never success. The generated password is returned exactly once in
 // the Credential and is never persisted or logged.
 func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, *provision.Credential, error) {
+	if err := l.lock(ctx); err != nil {
+		return Service{}, nil, err
+	}
+	defer l.unlock()
+
 	if l.Provisioner == nil {
 		return Service{}, nil, errors.New("registry: database provisioning is not available")
 	}
@@ -236,13 +308,7 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 	}
 	prepared.DBName, prepared.DBUser = dbName, dbUser
 
-	if err := l.repo.Create(ctx, prepared); err != nil {
-		return Service{}, nil, err
-	}
-	if err := l.store.Deploy(prepared); err != nil {
-		if cerr := l.repo.Delete(ctx, prepared.ID); cerr != nil {
-			return Service{}, nil, &CompensationError{Operation: "create", Primary: err, Compensate: cerr}
-		}
+	if err := l.createAndDeploy(ctx, prepared); err != nil {
 		return Service{}, nil, err
 	}
 
@@ -252,12 +318,7 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 	}
 	spec := provision.Spec{DBName: dbName, UserName: dbUser, Password: password}
 	if perr := l.Provisioner.Provision(ctx, spec); perr != nil {
-		// Registry/Caddy compensation via the accepted delete path. It gets
-		// its own bounded context so a canceled request or verification
-		// context cannot suppress the cleanup.
-		cctx, cancel := l.compensationContext(ctx)
-		delErr := l.deleteUnchecked(cctx, prepared, prepared.ID)
-		cancel()
+		delErr := l.deleteUnchecked(ctx, prepared)
 		var cleanup *provision.CleanupError
 		isCleanupFailure := errors.As(perr, &cleanup)
 
@@ -282,7 +343,7 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 				Compensate: errors.Join(cleanup.Failures...),
 			}
 		default:
-			return Service{}, nil, perr
+			return Service{}, nil, fmt.Errorf("%w: %w", ErrProvisioningRolledBack, perr)
 		}
 	}
 	return prepared, &provision.Credential{DBName: dbName, DBUser: dbUser, Password: password}, nil
@@ -292,16 +353,14 @@ func (l *Lifecycle) CreateProvisioned(ctx context.Context, s Service) (Service, 
 // the accepted lifecycle delete path, surfacing failed compensation
 // distinctly.
 func (l *Lifecycle) compensateProvisionedCreate(ctx context.Context, prepared Service, primary error) error {
-	cctx, cancel := l.compensationContext(ctx)
-	defer cancel()
-	if err := l.deleteUnchecked(cctx, prepared, prepared.ID); err != nil {
+	if err := l.deleteUnchecked(ctx, prepared); err != nil {
 		return &CompensationError{Operation: "create-provision", Primary: primary, Compensate: err}
 	}
 	return primary
 }
 
 // compensationContext returns an independent, bounded context for
-// provisioning compensation. context.WithoutCancel detaches it from request
+// registry compensation. context.WithoutCancel detaches it from request
 // or verification cancellation, while the timeout keeps the cleanup bounded.
 func (l *Lifecycle) compensationContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	timeout := l.CompensationTimeout

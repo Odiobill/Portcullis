@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -98,7 +97,7 @@ type Config struct {
 	Commander Commander
 	// Now overrides the wall clock for the limiter; nil means time.Now.
 	Now func() time.Time
-	// Env overrides the child environment source; nil means os.Environ.
+	// Env overrides the child environment source; nil means an empty environment.
 	Env func() []string
 }
 
@@ -131,17 +130,13 @@ func New(cfg Config) (*Dumper, error) {
 	if now == nil {
 		now = time.Now
 	}
-	env := cfg.Env
-	if env == nil {
-		env = os.Environ
-	}
 	return &Dumper{
 		dbHost:    cfg.DBHost,
 		dbUser:    cfg.DBUser,
 		limiter:   NewLimiter(rateWindow),
 		commander: commander,
 		now:       now,
-		env:       env,
+		env:       cfg.Env,
 	}, nil
 }
 
@@ -167,7 +162,11 @@ func (d *Dumper) Start(ctx context.Context, serviceID, dbName string) (io.ReadCl
 	if !allowed {
 		return nil, nil, nil, ErrRateLimited
 	}
-	env := d.env()
+	// os/exec inherits the parent environment when Cmd.Env is nil.
+	env := []string{}
+	if d.env != nil {
+		env = append(env, d.env()...)
+	}
 	stdout, wait, cancel, err := d.commander.Start(ctx, executable, d.Args(dbName), env)
 	if err != nil {
 		// A failed start is a rejected request: release the reservation so

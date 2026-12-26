@@ -1,3 +1,19 @@
+# Both Caddy processes must expand the same Caddyfile. Do not pass the
+# entire environment to the public gateway.
+x-gateway-environment: &gateway_environment
+  PORTCULLIS_DOMAIN: ${PORTCULLIS_DOMAIN:-staging.localhost}
+  CADDY_TLS_MODE: ${CADDY_TLS_MODE:-acme}
+  CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-}
+  NAMECHEAP_API_KEY: ${NAMECHEAP_API_KEY:-}
+  NAMECHEAP_API_USER: ${NAMECHEAP_API_USER:-}
+  CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+  AWS_REGION: ${AWS_REGION:-}
+  AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-}
+  # Route 53 credentials are opt-in, independent of the operator’s AWS CLI.
+  AWS_ACCESS_KEY_ID: ${PORTCULLIS_ROUTE53_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${PORTCULLIS_ROUTE53_SECRET_ACCESS_KEY:-}
+  AWS_SESSION_TOKEN: ${PORTCULLIS_ROUTE53_SESSION_TOKEN:-}
+
 services:
   caddy:
     build:
@@ -21,17 +37,12 @@ services:
       - ./data/caddy_data:/data
       - ./data/caddy_config:/config
     networks:
-      - portcullis_internal
-      - caddy_gateway
-    environment:
-      - PORTCULLIS_DOMAIN=${PORTCULLIS_DOMAIN}
-      - CADDY_TLS_MODE=${CADDY_TLS_MODE}
-      - CADDY_DNS_PROVIDER=${CADDY_DNS_PROVIDER:-}
-      - NAMECHEAP_API_KEY=${NAMECHEAP_API_KEY:-}
-      - NAMECHEAP_API_USER=${NAMECHEAP_API_USER:-}
-      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
-    env_file:
-      - .env
+      management:
+        aliases: [portcullis-admin]
+      caddy_gateway: {}
+    extra_hosts:
+      - "host.docker.internal=host-gateway"
+    environment: *gateway_environment
     command: caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     healthcheck:
       test: ["CMD", "caddy", "version"]
@@ -93,18 +104,16 @@ services:
     restart: unless-stopped
     mem_limit: 256m
     cpus: 1.0
-    # The root Caddyfile expands {env.XXX} placeholders (domain, TLS mode,
-    # DNS-01 credentials). validate/reload must see exactly the same values
-    # as the Caddy container, otherwise a service lifecycle action would
-    # silently rewrite the live Caddy configuration with defaults. Explicit
-    # environment entries below keep Compose precedence for the application
-    # database/owner settings.
-    env_file:
-      - .env
     environment:
-      - PORTCULLIS_PASSCODE=${PORTCULLIS_PASSCODE}
-      - PORTCULLIS_SESSION_SECRET=${PORTCULLIS_SESSION_SECRET}
-      - PORTCULLIS_DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
+      <<: *gateway_environment
+      PORTCULLIS_PASSCODE: ${PORTCULLIS_PASSCODE}
+      PORTCULLIS_SESSION_SECRET: ${PORTCULLIS_SESSION_SECRET}
+      PORTCULLIS_DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
+      PORTCULLIS_ADDR: ${PORTCULLIS_ADDR:-}
+      PORTCULLIS_GENERATED_DIR: ${PORTCULLIS_GENERATED_DIR:-}
+      PORTCULLIS_CADDY_CONFIG: ${PORTCULLIS_CADDY_CONFIG:-}
+      PORTCULLIS_CADDY_LOG: ${PORTCULLIS_CADDY_LOG:-}
+      PORTCULLIS_BACKUP_DIR: ${PORTCULLIS_BACKUP_DIR:-}
     volumes:
       # Validate/reload reads the root Caddyfile — never writable here.
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -124,8 +133,7 @@ services:
         condition: service_completed_successfully
     networks:
       - portcullis_internal
-      - caddy_gateway
-      - db_network
+      - management
     healthcheck:
       test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s
@@ -201,6 +209,8 @@ services:
         max-file: "3"
 
 networks:
+  management:
+    internal: true
   portcullis_internal:
     driver: bridge
   caddy_gateway:

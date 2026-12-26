@@ -42,9 +42,6 @@ type Config struct {
 	// dashboard renders an English "not available" note and no lifecycle
 	// route has any effect (foundation wiring without a database).
 	Lifecycle *registry.Lifecycle
-	// ReloadOperator runs the real Caddy reload command for the dashboard
-	// action. When nil the reload action is unavailable.
-	ReloadOperator registry.Operator
 	// LogReader reads the configured Caddy log. When nil the log section is
 	// unavailable.
 	LogReader *caddyops.LogReader
@@ -73,7 +70,6 @@ type Server struct {
 	passcodeHash [sha256.Size]byte
 	sessions     *session.Manager
 	lifecycle    *registry.Lifecycle
-	reloadOp     registry.Operator
 	logs         *caddyops.LogReader
 	backups      *backups.Browser
 	dumper       *dump.Dumper
@@ -98,7 +94,6 @@ func New(cfg Config) *Server {
 		passcodeHash: sha256.Sum256([]byte(cfg.Passcode)),
 		sessions:     cfg.SessionManager,
 		lifecycle:    cfg.Lifecycle,
-		reloadOp:     cfg.ReloadOperator,
 		logs:         cfg.LogReader,
 		backups:      cfg.Backups,
 		dumper:       cfg.Dumper,
@@ -106,6 +101,19 @@ func New(cfg Config) *Server {
 		logger:       logger,
 		templates:    template.Must(template.ParseFS(templatesFS, "templates/*.html")),
 		now:          now,
+	}
+}
+
+// HTTPServer bounds connection lifetimes. Authenticated archive transfers
+// extend the write deadline after the session check.
+func (s *Server) HTTPServer(addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      3 * time.Minute,
+		IdleTimeout:       time.Minute,
 	}
 }
 
@@ -123,12 +131,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /services/{id}/edit", s.requireSession(s.handleEditServiceForm))
 	mux.HandleFunc("POST /services/{id}", s.requireSession(s.requireCSRF(s.handleEditService)))
 	mux.HandleFunc("POST /services/{id}/delete", s.requireSession(s.requireCSRF(s.handleDeleteService)))
-	mux.HandleFunc("GET /backups/{name}", s.requireSession(s.handleBackupDownload))
-	mux.HandleFunc("GET /backups/{db}/{name}", s.requireSession(s.handleBackupDownload))
+	mux.HandleFunc("GET /backups/{name}", s.requireTransfer(s.handleBackupDownload))
+	mux.HandleFunc("GET /backups/{db}/{name}", s.requireTransfer(s.handleBackupDownload))
 	mux.HandleFunc("POST /caddy/reload", s.requireSession(s.requireCSRF(s.handleCaddyReload)))
-	mux.HandleFunc("POST /services/{id}/dump", s.requireSession(s.requireCSRF(s.handleServiceDump)))
+	mux.HandleFunc("POST /services/{id}/dump", s.requireTransfer(s.requireCSRF(s.handleServiceDump)))
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
-	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("POST /logout", s.requireSession(s.requireCSRF(s.handleLogout)))
 	return mux
 }
 
@@ -192,13 +200,32 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // requireSession rejects requests without a currently valid session cookie
 // by redirecting to the login page.
 func (s *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
+	return s.authenticated(next, 90*time.Second)
+}
+
+const transferTimeout = time.Hour
+
+func (s *Server) requireTransfer(next http.HandlerFunc) http.HandlerFunc {
+	return s.authenticated(next, transferTimeout)
+}
+
+func (s *Server) authenticated(next http.HandlerFunc, timeout time.Duration) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(session.CookieName)
 		if err != nil || s.sessions.Verify(c.Value, s.now()) != nil {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-		next(w, r)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		if timeout == transferTimeout {
+			deadline, _ := ctx.Deadline()
+			if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				http.Error(w, "Unable to start transfer.", http.StatusInternalServerError)
+				return
+			}
+		}
+		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -306,16 +333,11 @@ func containsEncodedSeparator(u *url.URL) bool {
 // any command can execute. A validation failure must never reach the
 // reload command and is reported through the failed PRG outcome.
 func (s *Server) handleCaddyReload(w http.ResponseWriter, r *http.Request) {
-	if s.reloadOp == nil {
+	if s.lifecycle == nil {
 		http.Error(w, "Caddy reload is not available in this build", http.StatusServiceUnavailable)
 		return
 	}
-	if err := s.reloadOp.Validate(); err != nil {
-		s.logger.Error("caddy validation failed before reload", "err", err)
-		http.Redirect(w, r, "/dashboard?reload=failed", http.StatusSeeOther)
-		return
-	}
-	if err := s.reloadOp.Reload(); err != nil {
+	if err := s.lifecycle.Reload(r.Context()); err != nil {
 		s.logger.Error("caddy reload failed", "err", err)
 		http.Redirect(w, r, "/dashboard?reload=failed", http.StatusSeeOther)
 		return
@@ -347,6 +369,8 @@ type serviceFormData struct {
 	Type           string
 	Domains        string
 	TLSMode        string
+	ProvisionDB    bool
+	ProxyTarget    string
 	ProxyContainer string
 	ProxyPort      string
 	ClientIPHeader string
@@ -355,7 +379,7 @@ type serviceFormData struct {
 }
 
 func (s *Server) handleNewServiceForm(w http.ResponseWriter, r *http.Request) {
-	s.renderServiceForm(w, serviceFormData{Action: "/services", CSRF: s.csrfFor(r), Type: "proxy", TLSMode: string(registry.TLSACME)}, http.StatusOK)
+	s.renderServiceForm(w, serviceFormData{Action: "/services", CSRF: s.csrfFor(r), Type: "proxy", ProxyTarget: "container", TLSMode: string(registry.TLSACME)}, http.StatusOK)
 }
 
 func (s *Server) handleEditServiceForm(w http.ResponseWriter, r *http.Request) {
@@ -370,10 +394,14 @@ func (s *Server) handleEditServiceForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	host := svc.ProxyContainer
+	if svc.ProxyTarget() == "host" {
+		host = ""
+	}
 	s.renderServiceForm(w, serviceFormData{
 		Action: "/services/" + urlPathEscape(id), CSRF: s.csrfFor(r), IsEdit: true, ID: svc.ID,
 		Type: string(svc.Type), Domains: strings.Join(svc.Domains, ", "), TLSMode: string(svc.TLSMode),
-		ProxyContainer: svc.ProxyContainer, ProxyPort: strconv.Itoa(svc.ProxyPort), StaticRoot: svc.StaticRoot, ClientIPHeader: svc.ClientIPHeader,
+		ProxyTarget: svc.ProxyTarget(), ProxyContainer: host, ProxyPort: strconv.Itoa(svc.ProxyPort), StaticRoot: svc.StaticRoot, ClientIPHeader: svc.ClientIPHeader,
 	}, http.StatusOK)
 }
 
@@ -447,6 +475,21 @@ func serviceFromForm(r *http.Request, id string) (registry.Service, []string) {
 	switch svc.Type {
 	case registry.TypeProxy:
 		svc.ProxyContainer = r.PostFormValue("proxy_container")
+		switch r.PostFormValue("proxy_target") {
+		case "": // Forms opened before the target selector was introduced.
+		case "host":
+			svc.ProxyContainer = registry.HostGateway
+		case "lan":
+			if svc.ProxyTarget() != "lan" {
+				errs = append(errs, "Enter a private IPv4 or unique-local IPv6 address without a port.")
+			}
+		case "container":
+			if svc.ProxyTarget() != "container" {
+				errs = append(errs, "Select Host machine or LAN address for this target.")
+			}
+		default:
+			errs = append(errs, "Choose a valid proxy target.")
+		}
 		portRaw := r.PostFormValue("proxy_port")
 		port, err := strconv.Atoi(portRaw)
 		if err != nil {
@@ -604,12 +647,17 @@ func (s *Server) renderProvisioningCreateError(w http.ResponseWriter, r *http.Re
 		http.Error(w, "The change could not be completed and its undo also failed. Manual inspection is required.", http.StatusInternalServerError)
 		return
 	}
+	if errors.Is(err, registry.ErrProvisioningRolledBack) {
+		s.logger.Error("provisioned service creation failed", "err", err)
+		http.Error(w, "Database provisioning failed. The service has been removed and no partial state was kept. Please try again.", http.StatusInternalServerError)
+		return
+	}
 	if isValidationError(err) {
 		s.renderServiceForm(w, s.formFromAttempt(r, serviceFormData{Action: "/services", Type: svcTypeForRetry(r)}, []string{englishValidationMessage(err)}), http.StatusBadRequest)
 		return
 	}
 	s.logger.Error("provisioned service creation failed", "err", err)
-	http.Error(w, "Database provisioning failed. The service has been removed and no partial state was kept; please try again.", http.StatusInternalServerError)
+	http.Error(w, "Service creation failed. Check the registry and gateway configuration before retrying.", http.StatusInternalServerError)
 }
 
 // credentialsData renders the one-time database credential page.
@@ -675,21 +723,25 @@ func (s *Server) handleServiceDump(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The dump process could not be started. Please try again.", http.StatusInternalServerError)
 		return
 	}
-	defer cancel()
+	defer stream.Close()
 
 	// Headers are committed only after a successful start; the stream is
 	// never buffered in full. On client disconnect the request context is
-	// cancelled and the deferred hook terminates the child process.
+	// cancelled and a failed write terminates the child before waiting on it.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", svc.DBName+".dump"))
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, stream); err != nil {
+		cancel()
 		s.logger.Error("dump stream interrupted", "err", err)
+		_ = wait()
+		panic(http.ErrAbortHandler)
 	}
-	if werr := wait(); werr != nil {
-		// Post-header failure: the dump is incomplete. This is logged
-		// without secrets and must not be interpreted as a completed dump.
-		s.logger.Error("dump process did not complete", "err", werr)
+	if err := wait(); err != nil {
+		// Headers may already be on the wire. Abort the response so the client
+		// cannot mistake EOF from a failed or timed-out process for a full dump.
+		s.logger.Error("dump process did not complete")
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -707,6 +759,8 @@ func (s *Server) formFromAttempt(r *http.Request, base serviceFormData, errs []s
 	if base.TLSMode == "" {
 		base.TLSMode = r.PostFormValue("tls_mode")
 	}
+	base.ProvisionDB = provisionRequested(r)
+	base.ProxyTarget = r.PostFormValue("proxy_target")
 	if base.ProxyContainer == "" {
 		base.ProxyContainer = r.PostFormValue("proxy_container")
 	}

@@ -29,7 +29,7 @@ func GenerateSiteBlock(s Service) (string, error) {
 	)
 	switch s.Type {
 	case TypeProxy:
-		proxy := fmt.Sprintf("  reverse_proxy %s:%d", s.ProxyContainer, s.ProxyPort)
+		proxy := "  reverse_proxy " + s.ProxyAddress()
 		if s.ClientIPHeader == "" {
 			lines = append(lines, proxy)
 		} else {
