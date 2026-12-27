@@ -26,7 +26,7 @@ See the [changelog](CHANGELOG.md) for user-facing changes. Read the
 ## Version tracking
 
 [VERSION](VERSION) contains the target version without the `v` prefix.
-Portcullis uses annotated Git tags and local builds. The first target is
+Portcullis uses annotated Git tags and local builds. The first release candidate is
 `v0.1.0-rc.1`. See the [candidate checklist](docs/superpowers/plans/2026-12-27-first-release-candidate.md)
 for the verification and tagging process.
 

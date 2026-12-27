@@ -1,10 +1,11 @@
 # Changelog
 
 Portcullis uses semantic versions and annotated Git tags. Changes stay
-under **Unreleased** until the corresponding tag exists. The first
-candidate target is `v0.1.0-rc.1`.
+under **Unreleased** until the corresponding tag exists.
 
 ## Unreleased
+
+## v0.1.0-rc.1 — 2026-12-27
 
 ### Added
 
