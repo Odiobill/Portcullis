@@ -26,6 +26,7 @@ import (
 	"os"
 	"time"
 
+	"portcullis/control-plane/internal/admin"
 	"portcullis/control-plane/internal/backups"
 	"portcullis/control-plane/internal/caddyops"
 	"portcullis/control-plane/internal/config"
@@ -185,5 +186,24 @@ func run() error {
 		Pinger:         pool,
 	})
 	slog.Info("control-plane listening", "addr", addr)
-	return srv.HTTPServer(addr).ListenAndServe()
+	web := srv.HTTPServer(addr)
+	socket := os.Getenv(admin.SocketEnv)
+	if socket == "" {
+		return web.ListenAndServe()
+	}
+	local, err := admin.NewServer(srv.AdminCommand)
+	if err != nil {
+		return err
+	}
+	listener, err := admin.Listen(socket)
+	if err != nil {
+		return fmt.Errorf("admin socket: %w", err)
+	}
+	defer listener.Close()
+	defer local.Close()
+	defer web.Close()
+	stopped := make(chan error, 2)
+	go func() { stopped <- local.Serve(listener) }()
+	go func() { stopped <- web.ListenAndServe() }()
+	return <-stopped
 }

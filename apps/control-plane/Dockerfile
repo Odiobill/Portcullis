@@ -28,6 +28,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -o /out/control-plane .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/portcullis ./cmd/portcullis
 
 FROM caddy:alpine AS caddy-stock
 
@@ -60,6 +61,7 @@ RUN caddy version \
     && pg_dump --version
 
 COPY --from=build /out/control-plane /usr/local/bin/control-plane
+COPY --from=build /out/portcullis /usr/local/bin/portcullis
 
 # The root Caddyfile, generated/manual site directories, Caddy logs, and
 # backups are bind-mounted/volume-mounted at run time; no secrets are

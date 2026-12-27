@@ -8,6 +8,15 @@ COMPOSE := docker compose
 PROFILE_BACKUP := --profile backup
 
 # ── Build ───────────────────────────────────────────────────────
+PREFIX ?= /usr/local
+.PHONY: cli install-cli
+cli: ## Build the Linux host CLI
+	mkdir -p build
+	cd apps/control-plane && CGO_ENABLED=0 go build -trimpath -o ../../build/portcullis ./cmd/portcullis
+
+install-cli: cli ## Install the host CLI under PREFIX/bin
+	install -Dm755 build/portcullis "$(DESTDIR)$(PREFIX)/bin/portcullis"
+
 build: ## Build all images (Caddy + control-plane + Backup)
 	$(COMPOSE) build
 	$(COMPOSE) $(PROFILE_BACKUP) build

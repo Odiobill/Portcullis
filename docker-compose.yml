@@ -109,12 +109,15 @@ services:
       PORTCULLIS_PASSCODE: ${PORTCULLIS_PASSCODE}
       PORTCULLIS_SESSION_SECRET: ${PORTCULLIS_SESSION_SECRET}
       PORTCULLIS_DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
+      PORTCULLIS_ADMIN_SOCKET: /run/portcullis/admin.sock
       PORTCULLIS_ADDR: ${PORTCULLIS_ADDR:-}
       PORTCULLIS_GENERATED_DIR: ${PORTCULLIS_GENERATED_DIR:-}
       PORTCULLIS_CADDY_CONFIG: ${PORTCULLIS_CADDY_CONFIG:-}
       PORTCULLIS_CADDY_LOG: ${PORTCULLIS_CADDY_LOG:-}
       PORTCULLIS_BACKUP_DIR: ${PORTCULLIS_BACKUP_DIR:-}
     volumes:
+      # Dedicated owner-only CLI socket on the Linux host.
+      - /run/portcullis:/run/portcullis
       # Validate/reload reads the root Caddyfile — never writable here.
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # Generated Caddyfiles are written by the control plane...

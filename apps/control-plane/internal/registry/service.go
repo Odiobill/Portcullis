@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // TLSMode selects the Caddy TLS snippet imported by the generated block.
@@ -160,17 +161,16 @@ func validateStaticRoot(root string) error {
 	if root == "" {
 		return errors.New("registry: static root is required for static services")
 	}
-	if disallowedRe.MatchString(root) || strings.ContainsRune(root, 0) {
+	if disallowedRe.MatchString(root) || strings.IndexFunc(root, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
 		return fmt.Errorf("registry: static root contains disallowed characters %q", root)
 	}
 	cleaned := filepath.Clean(root)
 	if !strings.HasPrefix(cleaned, StaticRootPrefix) || cleaned == strings.TrimSuffix(StaticRootPrefix, "/") {
 		return fmt.Errorf("registry: static root %q must stay inside %s", root, StaticRootPrefix)
 	}
-	// filepath.Clean collapses ".."; after cleaning, any remaining ".."
-	// segment means the input was malformed rather than traversing, but
-	// reject it regardless.
-	for _, part := range strings.Split(strings.TrimPrefix(cleaned, StaticRootPrefix), "/") {
+	// Caddy receives the original path. Check its components before any
+	// lexical cleaning can hide traversal through a symlink.
+	for _, part := range strings.Split(root, "/") {
 		if part == ".." || part == "." {
 			return fmt.Errorf("registry: static root %q must be a path under %s without traversal", root, StaticRootPrefix)
 		}

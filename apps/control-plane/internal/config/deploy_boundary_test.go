@@ -296,3 +296,24 @@ func TestComposeDoesNotInheritAmbientAWSCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminSocketIsControlPlaneOnly(t *testing.T) {
+	compose := deployBoundary(t, "docker-compose.yml")
+	_, after, found := strings.Cut(compose, "\n  control_plane:")
+	if !found {
+		t.Fatal("missing control plane")
+	}
+	plane, _, _ := strings.Cut(after, "\n  portcullis_db:")
+	for _, text := range []string{"PORTCULLIS_ADMIN_SOCKET: /run/portcullis/admin.sock", "- /run/portcullis:/run/portcullis"} {
+		if strings.Count(compose, text) != 1 || !strings.Contains(plane, text) {
+			t.Errorf("missing or shared admin socket %s", text)
+		}
+	}
+	smoke := deployBoundary(t, "docker-compose.smoke.yml")
+	if !strings.Contains(smoke, "PORTCULLIS_ADMIN_SOCKET=/run/portcullis/admin.sock") || strings.Contains(smoke, "/run/portcullis:") {
+		t.Error("disposable stack needs isolated admin socket")
+	}
+	if !strings.Contains(deployBoundary(t, "apps/control-plane/Dockerfile"), "/usr/local/bin/portcullis") {
+		t.Error("image missing CLI")
+	}
+}

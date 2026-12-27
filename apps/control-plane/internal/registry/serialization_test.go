@@ -94,3 +94,58 @@ func TestSlowCaddyRecoveryLeavesTimeForRegistryCleanup(t *testing.T) {
 		}
 	})
 }
+
+// A CLI read after a lost connection must not report a registry edit that
+// Caddy has not accepted and the control plane is about to roll back.
+func TestReadsWaitForDeploymentAndCompensation(t *testing.T) {
+	for _, read := range []string{"list", "get", "domain"} {
+		t.Run(read, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newLifecycleFixture(t, counterID())
+				ctx := t.Context()
+				service, err := f.lc.Create(ctx, lcProxyService(""))
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &pausedRepo{f.repo, make(chan struct{}), make(chan struct{})}
+				f.lc.repo = repo
+				f.op.validateOnce = true
+				f.op.validateErr = errValidate
+				edited := service
+				edited.ProxyPort = 9001
+				done := make(chan error, 1)
+				go func() { _, err := f.lc.Edit(ctx, edited); done <- err }()
+				<-repo.saved
+				result := make(chan Service, 1)
+				go func() {
+					var got Service
+					var err error
+					switch read {
+					case "list":
+						var services []Service
+						services, err = f.lc.List(ctx)
+						if len(services) == 1 {
+							got = services[0]
+						}
+					case "get":
+						got, err = f.lc.Get(ctx, service.ID)
+					case "domain":
+						got, err = f.lc.Resolve(ctx, "app.example.com")
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					result <- got
+				}()
+				synctest.Wait()
+				close(repo.resume)
+				if err := <-done; !errors.Is(err, errValidate) {
+					t.Fatal(err)
+				}
+				if got := <-result; got.ProxyPort != 3000 {
+					t.Errorf("read uncommitted port %d", got.ProxyPort)
+				}
+			})
+		})
+	}
+}

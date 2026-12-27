@@ -197,6 +197,10 @@ func (l *Lifecycle) Edit(ctx context.Context, s Service) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
+	return l.edit(ctx, prior, prepared)
+}
+
+func (l *Lifecycle) edit(ctx context.Context, prior, prepared Service) (Service, error) {
 	// Database identifiers are immutable server-owned metadata: an owner
 	// edit form never carries them, and caller-supplied values must never
 	// clear or alter them. Otherwise an edit would strip the marker that
@@ -223,15 +227,19 @@ func (l *Lifecycle) Edit(ctx context.Context, s Service) (Service, error) {
 // fail closed before any effect: automatic database decommissioning is not
 // implemented and deleting the record would orphan the database.
 func (l *Lifecycle) Delete(ctx context.Context, id string) (Service, error) {
+	if err := validateID(id); err != nil {
+		return Service{}, err
+	}
+	return l.DeleteSelected(ctx, id, false)
+}
+
+// DeleteSelected resolves the selector and checks deletion policy while locked.
+func (l *Lifecycle) DeleteSelected(ctx context.Context, selector string, preview bool) (Service, error) {
 	if err := l.lock(ctx); err != nil {
 		return Service{}, err
 	}
 	defer l.unlock()
-
-	if err := validateID(id); err != nil {
-		return Service{}, err
-	}
-	prior, err := l.repo.Get(ctx, id)
+	prior, err := l.resolveLocked(ctx, selector)
 	if err != nil {
 		return Service{}, err
 	}
@@ -240,6 +248,9 @@ func (l *Lifecycle) Delete(ctx context.Context, id string) (Service, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return prior, err
+	}
+	if preview {
+		return prior, nil
 	}
 	return prior, l.deleteUnchecked(ctx, prior)
 }
@@ -267,13 +278,26 @@ func (l *Lifecycle) deleteUnchecked(ctx context.Context, prior Service) error {
 	return nil
 }
 
-// List returns all registered services.
+// List and Get wait for deployment and any compensation before reporting
+// registry state. This matters when an operator checks an uncertain result.
 func (l *Lifecycle) List(ctx context.Context) ([]Service, error) {
+	if err := l.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer l.unlock()
 	return l.repo.List(ctx)
 }
 
 // Get returns one registered service.
 func (l *Lifecycle) Get(ctx context.Context, id string) (Service, error) {
+	if err := l.lock(ctx); err != nil {
+		return Service{}, err
+	}
+	defer l.unlock()
+	return l.getLocked(ctx, id)
+}
+
+func (l *Lifecycle) getLocked(ctx context.Context, id string) (Service, error) {
 	if err := validateID(id); err != nil {
 		return Service{}, err
 	}

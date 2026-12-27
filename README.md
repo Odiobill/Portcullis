@@ -5,11 +5,12 @@ Portcullis is a secure control plane for public servers hosting multiple service
 ## Features
 
 - **Go Control Plane**: Server-rendered, English-only owner dashboard (`apps/control-plane`) with cryptographically verifiable expiring sessions (ADR-0002).
+- **[Linux host CLI](#linux-host-cli)** for service management, optional database provisioning, JSON output, dry runs, Caddy operations and read-only backup listings.
 - **Service Management**: Register HTTP proxies for containers, host processes and LAN services, plus static sites, via the authenticated dashboard, protected by session-bound CSRF.
 - **Multi-Domain Support**: Map multiple hostnames/domains to a single upstream service with automatic SSL.
 - **Generated Caddyfiles**: Services are written to `sites/generated/<service-id>.caddy`, validated, then Caddy is reloaded with rollback safety.
 - **Manual Operator Config**: Operator-owned Caddy blocks live in `sites/manual/*.caddy` and are never modified by Portcullis (read-only to the control plane).
-- **Optional Provisioning**: Opt-in per-service creation of an isolated Postgres database/user with a cryptographically random password shown exactly once — never persisted or logged. Deletion of a provisioned service fails closed (no automatic decommission).
+- **Optional Provisioning**: Opt-in per-service creation of an isolated Postgres database/user with a random password returned once. The control plane never stores or logs it. The CLI can save it in an owner-only file. Deletion of a provisioned service fails closed (no automatic decommission).
 - **DNS-01 TLS**: Modular DNS challenge support for staging/internal networks without public ports. Per-provider Caddyfile snippets for NameCheap, Cloudflare, and Route53.
 - **Static File Serving**: Register static sites served directly by Caddy from `/srv/sites/<domain>`, without an app container.
 - **Automatic Backups**: Nightly `pg_dump -Fc` of the registry **and** every registered service database (`docker/backup`, enabled via `--profile backup`). Each dump is staged privately, verified with `pg_restore --list`, and published atomically, with daily/weekly/monthly retention tiers (7/4/3). The sidecar receives only explicit database/schedule/retention settings, pins PostgreSQL 18 clients, and runs one validated daily `minute hour * * *` schedule at `BACKUP_TZ` (default Europe/Rome); any failed target fails the run nonzero and skips retention. The dashboard lists and downloads backups read-only.
@@ -18,6 +19,103 @@ Portcullis is a secure control plane for public servers hosting multiple service
 - **Container Healthchecks**: Core containers monitored with Docker healthchecks (`caddy version`, `/healthz` (database-backed), `pg_isready`). The control plane starts only after migrations completed successfully.
 - **Resource Limits**: Configured `mem_limit` and `cpus` on all containers to prevent runaway processes.
 - **Log Rotation**: Docker `json-file` driver with `max-size: 10m, max-file: 3` on all containers.
+
+## Linux host CLI
+
+Build the CLI from the same revision as the control plane with Go 1.27.
+The command runs directly on the Linux host. The Compose definition and
+control-plane image must both include the admin socket support. No schema
+change is needed.
+
+```bash
+make cli
+sudo install -Dm755 build/portcullis /usr/local/bin/portcullis
+sudo portcullis status
+sudo portcullis service list --json
+```
+
+`make install-cli` also supports `PREFIX` and `DESTDIR` for packaging.
+The control-plane image includes the same binary at `/usr/local/bin/portcullis`.
+
+### Register and manage services
+
+```bash
+sudo portcullis service create --domain app.example.com --container myapp --port 3000 --dry-run
+sudo portcullis service create --domain host.example.com --host --port 8080
+sudo portcullis service create --domain lan.example.com --lan 192.168.1.50 --port 9000
+sudo portcullis service create --domain docs.example.com --static /srv/sites/docs
+sudo portcullis service show host.example.com
+sudo portcullis service edit host.example.com --port 4000 --client-ip-header X-Client-IP
+sudo portcullis service delete docs.example.com --dry-run
+sudo portcullis caddy validate
+sudo portcullis caddy reload --dry-run
+sudo portcullis backup list --json
+```
+
+- Select a service by ID or exact domain, including aliases. Quote wildcard
+  labels. If a domain is ambiguous, use the ID from `service list`.
+- Repeat `--domain` for aliases. On edit, supplied domains replace the
+  entire list. Omitted settings persist when applicable. Use
+  `--client-ip-header=` to clear the header. Switching to static clears
+  proxy settings. Switching back requires an upstream and port.
+- `--tls-mode` defaults to `acme` on creation. Other choices are `internal`,
+  `namecheap_tls`, `cloudflare_tls` and `route53_tls`. Provider modes need the
+  corresponding gateway build and configuration.
+- Service dry runs perform registry input validation. Create and edit show
+  the proposed Caddy block, with a placeholder ID on create. Delete checks
+  eligibility. These previews make no writes, allocate no credentials and
+  skip Caddy, so they cannot detect every conflict in the deployed config,
+  check connectivity or prove database permissions. `caddy reload --dry-run`
+  validates the current configuration without reloading it.
+- Removing `--dry-run` applies the command immediately. Deletion refuses
+  services with provisioned databases. `status` checks control-plane and
+  registry readiness. `backup list` reads the existing archive inventory.
+- Use `--json` before or after a command for one JSON object on stdout.
+  Successful commands exit zero. Errors exit nonzero and include an `error`
+  field in JSON mode. Passwords never appear in JSON command output.
+
+### Provision a database
+
+```bash
+sudo install -d -m 0700 /root/portcullis-credentials
+sudo portcullis service create --domain app.example.com --container myapp --port 3000 \
+  --provision-db --credentials-file /root/portcullis-credentials/app.json --json
+```
+
+`--provision-db` is available on creation. Without a file, an interactive
+terminal displays the generated password once. JSON and redirected output
+require `--credentials-file` unless previewing. The CLI reserves a new
+`0600` file before sending the command and writes `db_name`, `db_user` and
+`password` as JSON. Keep it outside source trees, public sites and logs.
+Choose an existing directory owned by the invoking effective user and
+writable only by that user. The CLI refuses existing files, symlinks in
+the path and destinations under the gateway's public `/srv/sites` mount.
+A dry run checks the path syntax and public directory restriction without
+opening or creating a file.
+
+After a lost connection or failed credential handoff, inspect `service show`
+before retrying. The service and database may already exist. The password
+cannot be retrieved again. Arrange a password rotation if it was lost.
+A compensation failure requires manual inspection of the registry, generated
+configuration and database state.
+
+### Local access and upgrades
+
+Compose mounts `/run/portcullis` only into `control_plane`. The Linux socket
+`/run/portcullis/admin.sock` has mode `0600`. Both peers verify the other
+process has the same effective UID, normally root with standard Docker.
+Treat access as full owner authority. Keep the directory dedicated to the
+control plane, owned by that UID and protected from other writers. Check UID
+mapping and mount permissions for rootless or remapped Docker deployments.
+
+The CLI needs no dashboard passcode, registry credentials or Docker access.
+It uses a short-lived session and CSRF token specific to the socket.
+The dashboard and CLI share the same service lifecycle, lock and rollback
+handling. Service reads wait for deployment or rollback to finish.
+No CLI route is exposed over TCP. For standalone control planes,
+set `PORTCULLIS_ADMIN_SOCKET` to an absolute path to enable the listener.
+Leaving it unset disables the listener outside Compose. The client accepts
+the same environment variable or `--socket PATH`.
 
 ## Reverse proxy targets
 
@@ -48,6 +146,9 @@ configuration and does not probe the upstream.
 
 ### Upgrade notes
 
+- Static site roots must stay under `/srv/sites/`. Check existing roots for
+  `.` and `..` path components, whitespace or control characters before
+  editing. Use the direct path to the intended directory.
 - The existing registry column holds all three target forms. No migration
   is required for these changes. Review existing targets against the rules
   above before editing. Existing generated files are left in place.
@@ -141,13 +242,23 @@ networks, no bind mounts into `./data` or `./sites`. It can never touch a
 live deployment:
 
 ```bash
-PORTCULLIS_PASSCODE=smoke-passcode \
-PORTCULLIS_SESSION_SECRET=smoke-session-secret-0123456789abcdef \
-DB_USER=smoke_owner DB_PASSWORD=smoke-db-password \
-docker compose -f docker-compose.smoke.yml -p portcullis-smoke-<unique> up -d --build
-
-# Teardown — destroys ONLY the unique project's resources:
-docker compose -f docker-compose.smoke.yml -p portcullis-smoke-<unique> down -v
+(
+  set -eu
+  project="portcullis-smoke-$(openssl rand -hex 8)"
+  PORTCULLIS_PASSCODE=$(openssl rand -hex 16)
+  PORTCULLIS_SESSION_SECRET=$(openssl rand -hex 32)
+  DB_PASSWORD=$(openssl rand -hex 16)
+  export PORTCULLIS_PASSCODE PORTCULLIS_SESSION_SECRET DB_PASSWORD
+  export DB_USER=smoke_owner DB_NAME=smoke_registry
+  export PORTCULLIS_DOMAIN=staging.localhost CADDY_TLS_MODE=internal
+  smoke_compose() {
+    docker compose --env-file /dev/null -f docker-compose.smoke.yml -p "$project" "$@"
+  }
+  trap 'smoke_compose down -v' EXIT
+  smoke_compose up -d --build
+  # The disposable project keeps its socket inside the container.
+  smoke_compose exec -T control_plane portcullis status --json
+)
 ```
 
 ## Staging rsync deployment
