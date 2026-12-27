@@ -47,7 +47,7 @@ candidate target is `v0.1.0-rc.1`.
 ### Upgrade notes
 
 **Before updating a Git checkout**, read the [upgrade notes](README.md#upgrade-notes).
-Git may remove the formerly tracked `sites/manual/indienexus.caddy` during
-the update. Preserve any required routes outside the checkout first.
+Git may remove previously tracked manual routes and local deployment
+reports during the update. Preserve any required files outside the checkout first.
 Replace any credentials copied from an older example using the appropriate
 rotation procedure. Milestone 1.6 adds no database migration.

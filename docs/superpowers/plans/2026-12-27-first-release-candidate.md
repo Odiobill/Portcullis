@@ -7,7 +7,7 @@ M2 features remain deferred through stabilization.
 ## Before tagging
 
 - [ ] Review the [upgrade notes](../../../README.md#upgrade-notes) with
-  operators. Preserve the previously tracked manual site before pulling.
+  operators. Preserve manual sites and local deployment reports before pulling.
   Check for credentials copied from earlier sample files.
 - [ ] Confirm `VERSION` contains `0.1.0-rc.1`. Move the candidate changes
   from Unreleased to a dated changelog entry in the commit to be tagged.

@@ -199,8 +199,8 @@ runner discards raw CLI diagnostics to keep provider credentials out of logs.
 Proxy services can set **Client IP header (optional)** in the create/edit form.
 Caddy then overwrites that upstream request header with the direct connecting
 client's IP using `{http.request.remote.host}`. The value cannot be supplied by
-the caller. For IndieNexus use `X-IndieNexus-Client-IP`; configure the application
-to trust only the exact Caddy peer address. Header names are case-insensitive.
+the caller. For example, set `X-App-Client-IP` and configure the application
+to trust that header only from the Caddy peer address. Header names are case-insensitive.
 
 Leave the setting blank to preserve the existing proxy output. Static services,
 unsafe names, HTTP framing/routing headers and standard forwarding headers are

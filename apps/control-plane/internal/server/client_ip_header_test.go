@@ -17,18 +17,18 @@ func TestClientIPHeaderFormRoundTripAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := proxyForm()
-	form.Set("client_ip_header", " x-indienexus-client-ip ")
+	form.Set("client_ip_header", " x-app-client-ip ")
 	rec := authedPost(t, f, token, csrf, "/services", form)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("create %d: %s", rec.Code, rec.Body.String())
 	}
 	id := f.repo.order[0]
 	svc := f.repo.services[id]
-	if svc.ClientIPHeader != "X-Indienexus-Client-Ip" {
+	if svc.ClientIPHeader != "X-App-Client-Ip" {
 		t.Fatalf("header lost: %q", svc.ClientIPHeader)
 	}
 	rec = authedGet(t, f, token, "/services/"+id+"/edit")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="client_ip_header"`) || !strings.Contains(rec.Body.String(), `value="X-Indienexus-Client-Ip"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `name="client_ip_header"`) || !strings.Contains(rec.Body.String(), `value="X-App-Client-Ip"`) {
 		t.Fatalf("edit did not render header: %d", rec.Code)
 	}
 	form.Set("proxy_port", "bad")

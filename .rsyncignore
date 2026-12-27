@@ -19,6 +19,7 @@ logs/
 data/
 sites/generated/
 sites/manual/
+docs/verification/
 
 # OS Files
 .DS_Store

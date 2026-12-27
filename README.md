@@ -182,12 +182,12 @@ configuration and does not probe the upstream.
 
 ### Upgrade notes
 
-**Before updating an existing checkout**, check whether
-`sites/manual/indienexus.caddy` is in use. Git can delete this previously
-tracked file during an update. Save any needed operator blocks securely
-outside the checkout first. After updating, put the required blocks back
+**Before updating an existing checkout**, securely copy any required
+manual routes from `sites/manual/` and local deployment reports from
+`docs/verification/` outside the checkout. Git can remove previously
+tracked files during an update. After updating, put the required blocks back
 under `sites/manual/` and verify them before restarting or reloading Caddy.
-The supplied rsync exclusions protect both site directories.
+The supplied rsync exclusions protect both site directories and local reports.
 
 Active `*.caddy` files under `sites/manual/` and `sites/generated/` are now
 ignored by Git. Back up operator files independently. Leave the generated
@@ -226,7 +226,7 @@ Changing the session secret invalidates existing sessions.
 ## Client IP headers and HTTP/3
 
 Proxy services may opt into a **Client IP header** such as
-`X-IndieNexus-Client-IP`. Caddy overwrites that header with the direct
+`X-App-Client-IP`. Caddy overwrites that header with the direct
 client address; the application must accept it only from its trusted Caddy
 peer, never directly from arbitrary clients.
 

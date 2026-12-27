@@ -8,8 +8,12 @@ fail() { printf 'FAIL %s\n' "$1" >&2; failures=$((failures+1)); }
 
 tracked=$(git ls-files -- 'sites/manual/*.caddy' 'sites/generated/*.caddy')
 [[ -z $tracked ]] || fail 'fresh checkout contains active tenant routes'
-for path in sites/manual/test.caddy sites/generated/test.caddy; do
+[[ -z $(git ls-files -- docs/verification/) ]] || fail 'fresh checkout contains local deployment records'
+for path in sites/manual/test.caddy sites/generated/test.caddy docs/verification/test.md; do
   git check-ignore -q --no-index "$path" || fail "runtime file would be tracked: $path"
+done
+for path in sites/manual/ sites/generated/ docs/verification/; do
+  grep -Fxq "$path" .rsyncignore || fail "local files could be deployed: $path"
 done
 grep -Fxq '.env.*.local' .rsyncignore || fail 'local environment overrides could be deployed'
 

@@ -9,7 +9,7 @@ import (
 )
 
 func TestClientIPHeaderValidation(t *testing.T) {
-	for _, name := range []string{"", "X-IndieNexus-Client-IP", "x-client-ip", "A" + strings.Repeat("b", 126)} {
+	for _, name := range []string{"", "X-App-Client-IP", "x-client-ip", "A" + strings.Repeat("b", 126)} {
 		s := validProxyService()
 		s.ClientIPHeader = name
 		if err := s.Validate(); err != nil {
@@ -34,12 +34,12 @@ func TestClientIPHeaderValidation(t *testing.T) {
 
 func TestClientIPHeaderGeneratesFixedOverwrite(t *testing.T) {
 	s := proxyService()
-	s.ClientIPHeader = "X-IndieNexus-Client-IP"
+	s.ClientIPHeader = "X-App-Client-IP"
 	got, err := GenerateSiteBlock(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "  reverse_proxy app_container:3000 {\n    header_up X-IndieNexus-Client-IP {http.request.remote.host}\n  }\n") {
+	if !strings.Contains(got, "  reverse_proxy app_container:3000 {\n    header_up X-App-Client-IP {http.request.remote.host}\n  }\n") {
 		t.Fatalf("missing fixed overwrite: %s", got)
 	}
 	if strings.Contains(got, "header_up +") || strings.Count(got, "header_up") != 1 {
@@ -50,12 +50,12 @@ func TestClientIPHeaderGeneratesFixedOverwrite(t *testing.T) {
 func TestClientIPHeaderLifecycleNormalizationAndRollback(t *testing.T) {
 	f := newLifecycleFixture(t, counterID())
 	s := lcProxyService("")
-	s.ClientIPHeader = " x-indienexus-client-ip "
+	s.ClientIPHeader = " x-app-client-ip "
 	created, err := f.lc.Create(context.Background(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if created.ClientIPHeader != "X-Indienexus-Client-Ip" {
+	if created.ClientIPHeader != "X-App-Client-Ip" {
 		t.Fatalf("not normalized: %q", created.ClientIPHeader)
 	}
 	prior := f.repo.services[created.ID]
@@ -170,7 +170,7 @@ func TestClientIPHeaderBoundaryControlsRejectedBeforeEffects(t *testing.T) {
 // The generated route must request a retry before forwarding to an IP-dependent app.
 func TestClientIPHeaderRejectsEarlyDataBeforeProxying(t *testing.T) {
 	s := proxyService()
-	s.ClientIPHeader = "X-IndieNexus-Client-IP"
+	s.ClientIPHeader = "X-App-Client-IP"
 	got, err := GenerateSiteBlock(s)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ app.example.com alt.example.com {
   @early_data tls early_data
   respond @early_data 425
   reverse_proxy app_container:3000 {
-    header_up X-IndieNexus-Client-IP {http.request.remote.host}
+    header_up X-App-Client-IP {http.request.remote.host}
   }
 }
 `
