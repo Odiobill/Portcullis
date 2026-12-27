@@ -20,3 +20,7 @@ dist/
 .vscode/
 .idea/
 *.swp
+
+# Active site blocks belong to the operator or the running control plane.
+/sites/manual/*.caddy
+/sites/generated/*.caddy

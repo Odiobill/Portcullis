@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"portcullis/control-plane/internal/admin"
+	"portcullis/control-plane/internal/buildinfo"
 )
 
 type caller func(context.Context, string, admin.Request) (admin.Reply, error)
@@ -42,6 +43,17 @@ func run(args []string, stdout, stderr io.Writer, terminal bool, call caller) in
 	}
 	if opt.help {
 		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if r.Command == "version" {
+		if opt.json {
+			err = json.NewEncoder(stdout).Encode(map[string]string{"command": "version", "version": buildinfo.Version, "commit": buildinfo.Revision})
+		} else {
+			_, err = fmt.Fprintf(stdout, "Portcullis %s\nCommit: %s\n", buildinfo.Version, buildinfo.Revision)
+		}
+		if err != nil {
+			return 1
+		}
 		return 0
 	}
 	provision := r.ProvisionDB && !r.DryRun

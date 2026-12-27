@@ -12,28 +12,13 @@
 #   PORTCULLIS_SESSION_SECRET  at least 32 characters
 #   DB_USER / DB_PASSWORD      fresh Postgres credentials for the smoke DB
 #
-# NOTE: Compose interpolates ${...} defaults from a repository .env file if
-# present. Pass PORTCULLIS_DOMAIN and CADDY_TLS_MODE explicitly so the smoke
-# always uses its own vhost/TLS mode instead of live .env values:
-#
-# Run (use a unique project name so parallel/old runs cannot collide):
-#   PORTCULLIS_PASSCODE=smoke-passcode \
-#   PORTCULLIS_SESSION_SECRET=smoke-session-secret-0123456789abcdef \
-#   DB_USER=smoke_owner DB_PASSWORD=smoke-db-password \
-#   CADDY_TLS_MODE=internal PORTCULLIS_DOMAIN=staging.localhost \
-#   docker compose -f docker-compose.smoke.yml -p portcullis-smoke-<unique> up -d --build
-#
-# End-to-end check (route through Caddy with the smoke vhost):
-#   docker run --rm --network portcullis-smoke-<unique>_smoke_net \
-#     curlimages/curl:latest sh -c \
-#     'IP=$(getent hosts caddy | awk "{print $1}"); \
-#      curl -sk --resolve staging.localhost:443:$IP -o /dev/null -w "%{http_code}\n" \
-#      https://staging.localhost/login'   # expect 200
-#
-# Teardown (targets ONLY the unique project's containers/networks/volumes):
-#   PORTCULLIS_PASSCODE=... PORTCULLIS_SESSION_SECRET=... DB_USER=... \
-#   DB_PASSWORD=... docker compose -f docker-compose.smoke.yml \
-#   -p portcullis-smoke-<unique> down -v
+# See README.md for the isolated smoke procedure. Use --env-file /dev/null,
+# a unique project name and fresh secrets. Build control_plane once for
+# both the dashboard and the one-shot migrator.
+
+x-build-metadata: &build_metadata
+  PORTCULLIS_BUILD_VERSION: ${PORTCULLIS_BUILD_VERSION:-dev}
+  PORTCULLIS_BUILD_REVISION: ${PORTCULLIS_BUILD_REVISION:-unknown}
 
 services:
   portcullis_db:
@@ -57,7 +42,8 @@ services:
   migrate:
     build:
       context: ./apps/control-plane
-    image: portcullis-control-plane-smoke:latest
+      args: *build_metadata
+    image: ${COMPOSE_PROJECT_NAME}-control-plane:smoke
     restart: "no"
     environment:
       - PORTCULLIS_DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME:-portcullis}
@@ -71,7 +57,8 @@ services:
   control_plane:
     build:
       context: ./apps/control-plane
-    image: portcullis-control-plane-smoke:latest
+      args: *build_metadata
+    image: ${COMPOSE_PROJECT_NAME}-control-plane:smoke
     restart: "no"
     environment:
       - PORTCULLIS_DOMAIN=${PORTCULLIS_DOMAIN:-staging.localhost}

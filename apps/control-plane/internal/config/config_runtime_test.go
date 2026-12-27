@@ -90,8 +90,8 @@ func TestLoadRuntimeSafeDefaults(t *testing.T) {
 	if cfg.BackupDir != "/backups" {
 		t.Errorf("BackupDir = %q, want the read-only backup default", cfg.BackupDir)
 	}
-	if cfg.DatabaseURL != "postgresql://owner:secret@portcullis_db:5432/portcullis" {
-		t.Errorf("DatabaseURL not carried through: %q", cfg.DatabaseURL)
+	if cfg.Registry == nil || cfg.Registry.ConnString() != runtimeEnv()[EnvDatabaseURL] {
+		t.Error("registry connection settings not carried through")
 	}
 }
 
@@ -123,5 +123,29 @@ func TestLoadRuntimeOverridesAndRejectsUnsafePaths(t *testing.T) {
 	setRuntimeEnv(t, env)
 	if _, err := LoadRuntime(); err == nil {
 		t.Error("control characters in the generated directory must be rejected")
+	}
+}
+
+func TestLoadRegistryNeedsNoDashboardSecrets(t *testing.T) {
+	setRuntimeEnv(t, map[string]string{EnvDatabaseURL: runtimeEnv()[EnvDatabaseURL]})
+	if _, err := LoadRegistry(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRuntimeRejectsRetiredRegistryPasswordAndRedactsParseFailures(t *testing.T) {
+	for _, dsn := range []string{
+		"postgresql://owner:change_me@registry/db",
+		"postgresql://owner:change%5Fme@registry/db",
+		"postgresql://owner:%20%20@registry/db",
+		"postgresql://owner@registry/db?password=change_me",
+		"postgresql://owner:invalid%XX@registry/db",
+	} {
+		setRuntimeEnv(t, runtimeEnv())
+		t.Setenv(EnvDatabaseURL, dsn)
+		_, err := LoadRuntime()
+		if err == nil || !strings.Contains(err.Error(), EnvDatabaseURL) || strings.Contains(err.Error(), "change") || strings.Contains(err.Error(), "%XX") {
+			t.Fatal("expected redacted database configuration error")
+		}
 	}
 }

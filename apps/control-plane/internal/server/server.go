@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"portcullis/control-plane/internal/backups"
+	"portcullis/control-plane/internal/buildinfo"
 	"portcullis/control-plane/internal/caddyops"
 	"portcullis/control-plane/internal/dump"
 	"portcullis/control-plane/internal/provision"
@@ -231,6 +232,8 @@ func (s *Server) authenticated(next http.HandlerFunc, timeout time.Duration) htt
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	data := dashboardData{
+		Version:      buildinfo.Version,
+		Revision:     buildinfo.Revision,
 		CSRF:         s.csrfFor(r),
 		ReloadStatus: r.URL.Query().Get("reload"),
 	}
@@ -348,6 +351,7 @@ func (s *Server) handleCaddyReload(w http.ResponseWriter, r *http.Request) {
 
 // dashboardData renders the authenticated service list and Caddy logs.
 type dashboardData struct {
+	Version, Revision string
 	RegistryAvailable bool
 	Services          []registry.Service
 	CSRF              string

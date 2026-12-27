@@ -557,3 +557,19 @@ func TestDashboardBoundsRegistryWork(t *testing.T) {
 		t.Error("dashboard registry query needs a deadline")
 	}
 }
+
+func TestDashboardShowsBuildOnlyAfterLogin(t *testing.T) {
+	f := newServiceFixture(t)
+	for _, path := range []string{"/login", "/healthz"} {
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if strings.Contains(w.Body.String(), "Portcullis dev") {
+			t.Errorf("build visible at %s", path)
+		}
+	}
+	token := sessionTokenFrom(t, login(t, f.srv, testPasscode))
+	page := authedGet(t, f, token, "/dashboard").Body.String()
+	if !strings.Contains(page, "<footer") || !strings.Contains(page, "Portcullis dev") || !strings.Contains(page, "Commit <code>unknown</code>") {
+		t.Error("missing control-plane build in dashboard footer")
+	}
+}

@@ -2,6 +2,9 @@
 
 Portcullis is a secure control plane for public servers hosting multiple services. It leverages Caddy, a Go control plane, and Postgres to provide a professional registration and management interface for multi-tenant environments, optionally sharing a single database instance.
 
+See the [changelog](CHANGELOG.md) for user-facing changes. Read the
+[upgrade notes](#upgrade-notes) **before pulling into an existing deployment**.
+
 ## Features
 
 - **Go Control Plane**: Server-rendered, English-only owner dashboard (`apps/control-plane`) with cryptographically verifiable expiring sessions (ADR-0002).
@@ -19,6 +22,39 @@ Portcullis is a secure control plane for public servers hosting multiple service
 - **Container Healthchecks**: Core containers monitored with Docker healthchecks (`caddy version`, `/healthz` (database-backed), `pg_isready`). The control plane starts only after migrations completed successfully.
 - **Resource Limits**: Configured `mem_limit` and `cpus` on all containers to prevent runaway processes.
 - **Log Rotation**: Docker `json-file` driver with `max-size: 10m, max-file: 3` on all containers.
+
+## Version tracking
+
+[VERSION](VERSION) contains the target version without the `v` prefix.
+Portcullis uses annotated Git tags and local builds. The first target is
+`v0.1.0-rc.1`. See the [candidate checklist](docs/superpowers/plans/2026-12-27-first-release-candidate.md)
+for the verification and tagging process.
+
+```bash
+make cli
+./build/portcullis version
+./build/portcullis version --json
+```
+
+`version` and `--version` identify the local executable without a socket or
+login. Compare its `version` and `commit` with the control-plane build in
+the signed-in dashboard footer. The Caddy, control-plane and backup images
+carry `org.opencontainers.image.version` and `org.opencontainers.image.revision`.
+The migration service shares the control-plane image.
+
+| Source used by the build | Example version |
+|---|---|
+| Clean checkout at the matching annotated tag | `v0.1.0-rc.1` |
+| Untagged commit or mismatched tag | `v0.1.0-rc.1+dev.0123456789ab` |
+| Local changes, including untracked files | `v0.1.0-rc.1+dev.0123456789ab.dirty` |
+| Source copy without Git metadata | `v0.1.0-rc.1+dev.unknown` |
+
+Build from the repository root with `make cli` and `make build`. For a
+custom Compose command, prefix it with `sh scripts/with-version.sh`.
+The helper supplies the version and full Git revision as build arguments.
+Plain `go build` and unwrapped Docker builds default to `dev` and `unknown`.
+Rebuild after changing revisions or tagging. An existing image retains
+the identity it had when built.
 
 ## Linux host CLI
 
@@ -146,6 +182,25 @@ configuration and does not probe the upstream.
 
 ### Upgrade notes
 
+**Before updating an existing checkout**, check whether
+`sites/manual/indienexus.caddy` is in use. Git can delete this previously
+tracked file during an update. Save any needed operator blocks securely
+outside the checkout first. After updating, put the required blocks back
+under `sites/manual/` and verify them before restarting or reloading Caddy.
+The supplied rsync exclusions protect both site directories.
+
+Active `*.caddy` files under `sites/manual/` and `sites/generated/` are now
+ignored by Git. Back up operator files independently. Leave the generated
+directory under control-plane management. No schema change is needed for
+version tracking.
+
+Rotate any credentials copied from earlier examples before upgrading.
+The migrator and control plane reject the old example database password.
+The control plane also rejects the old passcode and session signing key.
+Coordinate database password rotation with PostgreSQL and all
+clients. Editing the environment alone cannot change an initialized role.
+Changing the session secret invalidates existing sessions.
+
 - Static site roots must stay under `/srv/sites/`. Check existing roots for
   `.` and `..` path components, whitespace or control characters before
   editing. Use the direct path to the intended directory.
@@ -198,6 +253,10 @@ normal rollback-safe lifecycle. Do not edit generated Caddyfiles manually.
 
 ## Quick Start
 
+Use a fresh clone on a Linux host with Docker Compose, Make and OpenSSL.
+For a specific version, fetch tags and check out the chosen annotated tag
+in that clone. A new checkout should contain no active tenant routes.
+
 ### 1. Prerequisite Networks
 ```bash
 docker network create caddy_gateway
@@ -205,17 +264,36 @@ docker network create db_network
 ```
 
 ### 2. Environment Setup
+
+For a **new installation only**, create a private environment file. This
+example refuses to overwrite an existing file.
+
 ```bash
-cp .env.example .env
-# Edit .env: set DB credentials, PORTCULLIS_PASSCODE, and a strong
-# PORTCULLIS_SESSION_SECRET (at least 32 characters).
+(umask 077; set -C; cat .env.example > .env)
 ```
 
+Set `PORTCULLIS_DOMAIN` and choose the TLS mode. Generate **three separate**
+values with `openssl rand -hex 32` and store them securely in `.env`.
+
+| Required secret | Purpose |
+|---|---|
+| `DB_PASSWORD` | PostgreSQL password. Hex is safe in the connection URL. |
+| `PORTCULLIS_PASSCODE` | Dashboard login |
+| `PORTCULLIS_SESSION_SECRET` | Session signing, at least 32 bytes |
+
+Compose rejects an empty or missing value before starting services.
+The control plane also checks the signing secret length at startup.
+Use `config --quiet` to avoid printing interpolated secrets.
+
 ### 3. Build and Start
+
 ```bash
-docker compose build   # control-plane + caddy images
-docker compose up -d   # migrate runs once, then the control plane starts
+docker compose config --quiet
+make build
+make up
 ```
+
+Use `make up-all` to include the optional scheduled backup sidecar.
 
 The `migrate` service applies the committed SQL migrations to the fresh
 database and exits; `control_plane` depends on it completing successfully
@@ -226,9 +304,9 @@ migrated.
 ### 4. Verify Startup
 
 ```bash
-docker compose ps
+docker compose ps -a
 docker logs --tail 100 portcullis_control_plane
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz  # on the host, if published
+docker compose exec -T control_plane portcullis status --json
 ```
 
 Expected: `control_plane` healthy (`/healthz` returns 200 only when the
@@ -252,11 +330,13 @@ live deployment:
   export DB_USER=smoke_owner DB_NAME=smoke_registry
   export PORTCULLIS_DOMAIN=staging.localhost CADDY_TLS_MODE=internal
   smoke_compose() {
-    docker compose --env-file /dev/null -f docker-compose.smoke.yml -p "$project" "$@"
+    sh scripts/with-version.sh docker compose --env-file /dev/null -f docker-compose.smoke.yml -p "$project" "$@"
   }
-  trap 'smoke_compose down -v' EXIT
-  smoke_compose up -d --build
+  trap 'smoke_compose down -v && docker image rm "$project-control-plane:smoke"' EXIT
+  smoke_compose build control_plane
+  smoke_compose up -d --no-build
   # The disposable project keeps its socket inside the container.
+  smoke_compose exec -T control_plane portcullis version --json
   smoke_compose exec -T control_plane portcullis status --json
 )
 ```
@@ -273,7 +353,9 @@ rsync -az --delete --exclude-from=.rsyncignore \
 
 The ignore file protects local dependencies, build outputs, secrets, Postgres data, and operator/runtime Caddy state.
 
-Then on the server: `cd /srv/portcullis && docker compose up --build -d`.
+After an approved update, run `make build` and `make up` from the server
+checkout. rsync excludes `.git`, so a source-only deployment reports
+`+dev.unknown`. Build from a tagged Git checkout for a precise revision.
 
 **Cutover is a destructive, separately authorized operation** — see
 `Projects/Portcullis/runbooks/` in the Piren vault for the reviewed
@@ -302,7 +384,8 @@ NAMECHEAP_API_KEY=your_api_key
 NAMECHEAP_API_USER=your_username
 ```
 
-Then rebuild Caddy with the DNS plugin: `docker compose build caddy`
+Rebuild both the gateway and the control plane with `make build` so the
+validator and gateway use the same provider plugin.
 
 ## Wildcard certificate spike
 
@@ -326,6 +409,12 @@ pg_restore -h localhost -U postgres -d new_db service.dump
 The dump is rate-limited to one per service per five minutes and carries no bearer token.
 
 ## Development
+
+From the repository root, run `bash scripts/test-install.sh` to check the
+Git index and parse Compose with disposable credentials. It requires Bash,
+Python 3, OpenSSL and Docker Compose. Run `bash scripts/test-version.sh` to
+verify version selection in a temporary Git repository. Neither starts a
+service.
 
 - Go control plane: see `apps/control-plane/README.md`.
 - Agent briefing for working on this code: [AGENTS.md](./AGENTS.md).

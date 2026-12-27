@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLoadFailsClosedOnMissingPasscode(t *testing.T) {
 	t.Setenv("PORTCULLIS_PASSCODE", "")
@@ -48,5 +51,23 @@ func TestLoadRejectsShortSessionSecret(t *testing.T) {
 	_, err := Load()
 	if err == nil {
 		t.Fatal("expected error for a too-short session secret, got nil")
+	}
+}
+
+func TestRejectsRetiredExampleAndWhitespaceSecrets(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{EnvPasscode, "change_me"},
+		{EnvPasscode, " \t "},
+		{EnvSessionSecret, "change_me_openssl_rand_base64_32"},
+		{EnvSessionSecret, strings.Repeat(" ", 32)},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			setRuntimeEnv(t, runtimeEnv())
+			t.Setenv(tc.key, tc.value)
+			_, err := LoadRuntime()
+			if err == nil || !strings.Contains(err.Error(), tc.key) || strings.Contains(err.Error(), tc.value) {
+				t.Fatal("expected a redacted error naming the unsafe setting")
+			}
+		})
 	}
 }

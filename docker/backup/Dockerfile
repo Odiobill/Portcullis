@@ -21,3 +21,8 @@ RUN chmod +x backup.sh retention.sh entrypoint.sh && \
 VOLUME ["/backups"]
 
 ENTRYPOINT ["/bin/bash", "./entrypoint.sh"]
+
+ARG PORTCULLIS_BUILD_VERSION=dev
+ARG PORTCULLIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.version="$PORTCULLIS_BUILD_VERSION" \
+      org.opencontainers.image.revision="$PORTCULLIS_BUILD_REVISION"

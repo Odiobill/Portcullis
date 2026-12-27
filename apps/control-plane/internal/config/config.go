@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -50,8 +52,8 @@ type Config struct {
 	SessionSecret string
 	SessionTTL    time.Duration
 
-	// DatabaseURL is the PostgreSQL URL of the fresh registry database.
-	DatabaseURL string
+	// Registry holds the parsed, validated connection settings.
+	Registry *pgxpool.Config
 	// GeneratedDir is the writable generated-Caddyfile directory.
 	GeneratedDir string
 	// CaddyConfigPath is the root Caddyfile (validate/reload target).
@@ -64,22 +66,57 @@ type Config struct {
 	BackupDir string
 }
 
+// Reject the publicly documented values from older .env.example files.
+// Validate without modifying the credentials actually used for login.
+func unsafeSecret(value string) bool {
+	switch strings.TrimSpace(value) {
+	case "", "change_me", "change_me_openssl_rand_base64_32":
+		return true
+	}
+	return false
+}
+
 // Load reads the environment and returns an error when required values are
 // missing, empty, or invalid. It never falls back to defaults for secrets.
 func Load() (Config, error) {
 	cfg := Config{SessionTTL: DefaultSessionTTL}
 
 	cfg.Passcode = os.Getenv(EnvPasscode)
-	if cfg.Passcode == "" {
-		return Config{}, fmt.Errorf("%s must be set and non-empty", EnvPasscode)
+	if unsafeSecret(cfg.Passcode) {
+		return Config{}, fmt.Errorf("%s must be set to a non-blank, non-example value", EnvPasscode)
 	}
 
 	cfg.SessionSecret = os.Getenv(EnvSessionSecret)
-	if len(cfg.SessionSecret) < minSecretLen {
-		return Config{}, fmt.Errorf("%s must be set to at least %d characters", EnvSessionSecret, minSecretLen)
+	if unsafeSecret(cfg.SessionSecret) || len(cfg.SessionSecret) < minSecretLen {
+		return Config{}, fmt.Errorf("%s requires a non-example secret of at least %d bytes", EnvSessionSecret, minSecretLen)
 	}
 
 	return cfg, nil
+}
+
+// LoadRegistry is shared with the one-shot migrator, which must not need
+// dashboard secrets. Inspect the password as decoded by the driver.
+func LoadRegistry() (*pgxpool.Config, error) {
+	dsn := strings.TrimSpace(os.Getenv(EnvDatabaseURL))
+	if dsn == "" {
+		return nil, fmt.Errorf("%s must be set and non-empty", EnvDatabaseURL)
+	}
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return nil, fmt.Errorf("%s must be a postgres:// or postgresql:// URL", EnvDatabaseURL)
+	}
+	if strings.ContainsAny(dsn, "\n\r\x00") {
+		return nil, fmt.Errorf("%s contains forbidden characters", EnvDatabaseURL)
+	}
+
+	pool, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// Driver diagnostics may contain portions of the original connection URL.
+		return nil, fmt.Errorf("%s is invalid", EnvDatabaseURL)
+	}
+	if password := pool.ConnConfig.Password; password != "" && unsafeSecret(password) {
+		return nil, fmt.Errorf("%s contains a blank or example database password", EnvDatabaseURL)
+	}
+	return pool, nil
 }
 
 // LoadRuntime reads the full Compose runtime configuration on top of Load:
@@ -94,15 +131,9 @@ func LoadRuntime() (Config, error) {
 		return Config{}, err
 	}
 
-	cfg.DatabaseURL = strings.TrimSpace(os.Getenv(EnvDatabaseURL))
-	if cfg.DatabaseURL == "" {
-		return Config{}, fmt.Errorf("%s must be set and non-empty", EnvDatabaseURL)
-	}
-	if !strings.HasPrefix(cfg.DatabaseURL, "postgres://") && !strings.HasPrefix(cfg.DatabaseURL, "postgresql://") {
-		return Config{}, fmt.Errorf("%s must be a postgres:// or postgresql:// URL", EnvDatabaseURL)
-	}
-	if strings.ContainsAny(cfg.DatabaseURL, "\n\r\x00") {
-		return Config{}, fmt.Errorf("%s contains forbidden characters", EnvDatabaseURL)
+	cfg.Registry, err = LoadRegistry()
+	if err != nil {
+		return Config{}, err
 	}
 
 	specs := []struct {

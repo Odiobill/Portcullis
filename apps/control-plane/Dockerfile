@@ -27,8 +27,14 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/control-plane .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/portcullis ./cmd/portcullis
+ARG PORTCULLIS_BUILD_VERSION=dev
+ARG PORTCULLIS_BUILD_REVISION=unknown
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X portcullis/control-plane/internal/buildinfo.Version=$PORTCULLIS_BUILD_VERSION -X portcullis/control-plane/internal/buildinfo.Revision=$PORTCULLIS_BUILD_REVISION" \
+    -o /out/control-plane .
+RUN CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X portcullis/control-plane/internal/buildinfo.Version=$PORTCULLIS_BUILD_VERSION -X portcullis/control-plane/internal/buildinfo.Revision=$PORTCULLIS_BUILD_REVISION" \
+    -o /out/portcullis ./cmd/portcullis
 
 FROM caddy:alpine AS caddy-stock
 
@@ -68,3 +74,8 @@ COPY --from=build /out/portcullis /usr/local/bin/portcullis
 # copied into the image.
 EXPOSE 8080
 ENTRYPOINT ["control-plane"]
+
+ARG PORTCULLIS_BUILD_VERSION=dev
+ARG PORTCULLIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.version="$PORTCULLIS_BUILD_VERSION" \
+      org.opencontainers.image.revision="$PORTCULLIS_BUILD_REVISION"

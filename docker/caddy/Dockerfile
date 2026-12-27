@@ -44,3 +44,8 @@ COPY --from=builder /tmp/caddy /usr/bin/caddy
 
 # Verify the binary works
 RUN caddy version
+
+ARG PORTCULLIS_BUILD_VERSION=dev
+ARG PORTCULLIS_BUILD_REVISION=unknown
+LABEL org.opencontainers.image.version="$PORTCULLIS_BUILD_VERSION" \
+      org.opencontainers.image.revision="$PORTCULLIS_BUILD_REVISION"

@@ -32,7 +32,7 @@ func TestComposeBackupSidecarReceivesOnlyItsOwnConfiguration(t *testing.T) {
 	for _, want := range []string{
 		"PGHOST=portcullis_db",
 		"PGUSER=${DB_USER}",
-		"PGPASSWORD=${DB_PASSWORD}",
+		"PGPASSWORD=${DB_PASSWORD:?set DB_PASSWORD}",
 		"MANAGER_DB=${DB_NAME}",
 		"BACKUP_SCHEDULE=",
 		"BACKUP_TZ=",

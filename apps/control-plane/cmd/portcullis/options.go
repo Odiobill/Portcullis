@@ -16,6 +16,7 @@ import (
 
 const usage = `Usage: portcullis [--json] [--socket PATH] COMMAND [OPTIONS]
 
+  version | --version   (local CLI, no socket required)
   status
   service list
   service show ID_OR_DOMAIN
@@ -57,6 +58,8 @@ func parse(args []string) (options, error) {
 			return nil
 		})
 	}
+	var version bool
+	toggle("version", &version)
 	toggle("json", &o.json)
 	toggle("dry-run", &r.DryRun)
 	once := func(name string, set func(string) error) {
@@ -72,7 +75,11 @@ func parse(args []string) (options, error) {
 			return set(v)
 		})
 	}
-	once("socket", func(v string) error { o.socket = v; return nil })
+	var socketSet bool
+	once("socket", func(v string) error {
+		o.socket, socketSet = v, true
+		return nil
+	})
 	parseFlags := func(a []string) error {
 		err := fs.Parse(a)
 		if errors.Is(err, flag.ErrHelp) {
@@ -85,6 +92,20 @@ func parse(args []string) (options, error) {
 		return o, err
 	}
 	args = fs.Args()
+	if version || (len(args) > 0 && args[0] == "version") {
+		r.Command = "version"
+		if !version {
+			version = true
+			if err := parseFlags(args[1:]); err != nil || o.help {
+				return o, err
+			}
+		}
+		if fs.NArg() != 0 || r.DryRun || socketSet {
+			return o, errors.New("version accepts only --json")
+		}
+		return o, nil
+	}
+	// No global flag may turn a parsed service operation into a version query.
 	if len(args) == 0 || args[0] == "help" {
 		o.help = true
 		return o, nil
@@ -139,7 +160,7 @@ func parse(args []string) (options, error) {
 	if err := parseFlags(args); err != nil || o.help {
 		return o, err
 	}
-	if fs.NArg() != 0 {
+	if version || fs.NArg() != 0 {
 		return o, errors.New("unexpected argument, see portcullis --help")
 	}
 	if o.file != "" {

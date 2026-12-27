@@ -66,9 +66,9 @@ func migrationFS() (fs.FS, error) {
 // database URL: it must never require owner secrets, so the one-shot
 // migrate service can run with the narrowest environment.
 func runMigrate() error {
-	dsn := os.Getenv(config.EnvDatabaseURL)
-	if dsn == "" {
-		return fmt.Errorf("%s must be set and non-empty", config.EnvDatabaseURL)
+	poolCfg, err := config.LoadRegistry()
+	if err != nil {
+		return err
 	}
 	sub, err := migrationFS()
 	if err != nil {
@@ -76,7 +76,7 @@ func runMigrate() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return fmt.Errorf("connect to registry database: %w", err)
 	}
@@ -103,10 +103,7 @@ func run() error {
 	// Registry database: parsed once so the pg_dump environment hook can be
 	// derived from the same DSN. Connection failures are fatal: the runtime
 	// never serves a half-wired registry.
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("database URL: %w", err)
-	}
+	poolCfg := cfg.Registry
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)

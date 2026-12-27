@@ -1,32 +1,21 @@
-# Portcullis control plane (Slice 1)
+# Portcullis control plane
 
-The Go replacement control plane (ADR-0001). Slice 1 provides:
+The Go control plane serves an authenticated owner dashboard and a
+[local administration CLI](../../README.md#linux-host-cli). Both use
+short-lived or expiring signed sessions, CSRF checks and the same registry
+lifecycle. The CLI uses a separate owner-only Linux socket.
 
-- An English, server-rendered login page.
-- Owner passcode login (`POST /login`).
-- An authenticated placeholder dashboard (`GET /dashboard`).
-- Logout (`POST /logout`) that checks a session-bound CSRF token before revoking the session.
+## Build and run
 
-Sessions are expiring HMAC-SHA256-signed tokens (ADR-0002); a bare or
-predictable cookie value never authorizes a request.
+Follow the [installation guide](../../README.md#quick-start) to configure
+PostgreSQL, Caddy and the owner secrets. For configuration outside Compose,
+see the [runtime reference](#runtime-configuration-reference) below.
 
-## Configuration (fails closed)
-
-| Variable | Meaning |
-| --- | --- |
-| `PORTCULLIS_PASSCODE` | Owner passcode (required, non-empty). |
-| `PORTCULLIS_SESSION_SECRET` | Session signing secret, at least 32 characters (required). Supply it outside source control. |
-| `PORTCULLIS_ADDR` | Listen address, default `:8080`. |
-
-The process refuses to start when a required variable is missing, empty, or
-the secret is too short.
-
-## Run
-
-```sh
-export PORTCULLIS_PASSCODE=... PORTCULLIS_SESSION_SECRET=...
-go run .
-```
+From the repository root, `make cli` and `make build` embed the same
+[version information](../../README.md#version-tracking) in both Go binaries.
+Use `build/portcullis version --json` for the local CLI. The authenticated
+dashboard footer identifies the running control plane. Both values are
+embedded at compile time. Plain Go builds report `dev` and `unknown`.
 
 ## Test
 
@@ -159,10 +148,16 @@ container never advertises a ready registry before the schema is usable.
 
 ### Runtime configuration reference
 
+Both the migrator and the control plane parse the registry URL before
+connecting. They reject the previous example password and omit the URL
+from parsing errors. The control plane also rejects blank owner secrets
+and credentials copied from the old example. The migrator needs only
+`PORTCULLIS_DATABASE_URL`.
+
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `PORTCULLIS_PASSCODE` | Owner passcode (required). | — |
-| `PORTCULLIS_SESSION_SECRET` | Session signing secret, ≥32 chars (required). | — |
+| `PORTCULLIS_SESSION_SECRET` | Session signing secret, ≥32 bytes (required). | — |
 | `PORTCULLIS_DATABASE_URL` | PostgreSQL URL of the fresh registry database (required). | — |
 | `PORTCULLIS_GENERATED_DIR` | Writable generated-Caddyfile directory (absolute). | `/etc/caddy/sites/generated` |
 | `PORTCULLIS_CADDY_CONFIG` | Root Caddyfile for validate/reload. | `/etc/caddy/Caddyfile` |
@@ -170,6 +165,7 @@ container never advertises a ready registry before the schema is usable.
 | `PORTCULLIS_CADDY_LOG` | Caddy log file for the bounded reader. | `/var/log/caddy/portcullis.log` |
 | `PORTCULLIS_BACKUP_DIR` | Read-only backup directory. | `/backups` |
 | `PORTCULLIS_ADDR` | HTTP listen address. | `:8080` |
+| `PORTCULLIS_ADMIN_SOCKET` | Absolute path for the owner-only CLI socket. | Disabled outside Compose, `/run/portcullis/admin.sock` in Compose. |
 
 Secrets are supplied via the environment only; they never appear in logs,
 arguments, or source fixtures. The Docker image (`Dockerfile`) is a static

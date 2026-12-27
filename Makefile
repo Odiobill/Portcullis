@@ -4,6 +4,7 @@
 .DEFAULT_GOAL := help
 
 # ── Docker Compose ──────────────────────────────────────────────
+VERSIONED := sh scripts/with-version.sh
 COMPOSE := docker compose
 PROFILE_BACKUP := --profile backup
 
@@ -12,21 +13,23 @@ PREFIX ?= /usr/local
 .PHONY: cli install-cli
 cli: ## Build the Linux host CLI
 	mkdir -p build
-	cd apps/control-plane && CGO_ENABLED=0 go build -trimpath -o ../../build/portcullis ./cmd/portcullis
+	$(VERSIONED) sh -ec 'cd apps/control-plane && CGO_ENABLED=0 go build -trimpath \
+		-ldflags "-X portcullis/control-plane/internal/buildinfo.Version=$$PORTCULLIS_BUILD_VERSION -X portcullis/control-plane/internal/buildinfo.Revision=$$PORTCULLIS_BUILD_REVISION" \
+		-o ../../build/portcullis ./cmd/portcullis'
 
 install-cli: cli ## Install the host CLI under PREFIX/bin
 	install -Dm755 build/portcullis "$(DESTDIR)$(PREFIX)/bin/portcullis"
 
 build: ## Build all images (Caddy + control-plane + Backup)
-	$(COMPOSE) build
-	$(COMPOSE) $(PROFILE_BACKUP) build
+	# migrate shares the control_plane image. Build that tag only once.
+	$(VERSIONED) $(COMPOSE) $(PROFILE_BACKUP) build caddy control_plane backup
 
 # ── Start / Stop ─────────────────────────────────────────────────
 up: ## Start the stack (no backup sidecar)
-	$(COMPOSE) up -d
+	$(VERSIONED) $(COMPOSE) up -d
 
 up-all: ## Start with backup sidecar
-	$(COMPOSE) $(PROFILE_BACKUP) up -d
+	$(VERSIONED) $(COMPOSE) $(PROFILE_BACKUP) up -d
 
 down: ## Stop all containers
 	$(COMPOSE) $(PROFILE_BACKUP) down

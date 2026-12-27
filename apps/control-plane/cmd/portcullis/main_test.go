@@ -251,3 +251,32 @@ func TestLegacyStaticRootCannotControlTerminal(t *testing.T) {
 		t.Fatal("unsafe legacy service output")
 	}
 }
+
+func TestVersionIsLocal(t *testing.T) {
+	t.Setenv(admin.SocketEnv, "bad-relative-path")
+	for _, name := range []string{"version", "--version"} {
+		f := fakeClient{}
+		code, out, stderr := f.run(false, name)
+		if code != 0 || len(f.requests) != 0 || out != "Portcullis dev\nCommit: unknown\n" || stderr != "" {
+			t.Errorf("%s unexpected output %q, %q", name, out, stderr)
+		}
+		code, out, stderr = f.run(false, name, "--json")
+		var fields map[string]string
+		if code != 0 || len(f.requests) != 0 || stderr != "" || json.Unmarshal([]byte(out), &fields) != nil || fields["command"] != "version" || fields["version"] != "dev" || fields["commit"] != "unknown" {
+			t.Errorf("%s unexpected JSON %q, %q", name, out, stderr)
+		}
+	}
+}
+
+func TestVersionRejectsUnrelatedOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"version", "--dry-run"}, {"version", "--host"}, {"version", "--provision-db"},
+		{"--version", "service", "delete", "app.example"}, {"service", "delete", "app.example", "--version"},
+		{"version", "--socket", "/tmp/unused"}, {"--socket", "/tmp/unused", "--version"},
+	} {
+		f := fakeClient{}
+		if code, _, _ := f.run(true, args...); code == 0 || len(f.requests) > 0 {
+			t.Errorf("accepted %v", args)
+		}
+	}
+}

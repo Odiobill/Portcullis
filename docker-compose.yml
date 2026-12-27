@@ -14,11 +14,16 @@ x-gateway-environment: &gateway_environment
   AWS_SECRET_ACCESS_KEY: ${PORTCULLIS_ROUTE53_SECRET_ACCESS_KEY:-}
   AWS_SESSION_TOKEN: ${PORTCULLIS_ROUTE53_SESSION_TOKEN:-}
 
+x-build-metadata: &build_metadata
+  PORTCULLIS_BUILD_VERSION: ${PORTCULLIS_BUILD_VERSION:-dev}
+  PORTCULLIS_BUILD_REVISION: ${PORTCULLIS_BUILD_REVISION:-unknown}
+
 services:
   caddy:
     build:
       context: ./docker/caddy
       args:
+        <<: *build_metadata
         CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-}
     image: portcullis-caddy:latest
     container_name: portcullis_caddy
@@ -63,6 +68,7 @@ services:
     build:
       context: ./apps/control-plane
       args:
+        <<: *build_metadata
         # Same DNS provider build as control_plane so both consumers of the
         # image always carry the identical Caddy binary.
         CADDY_DNS_PROVIDER: ${CADDY_DNS_PROVIDER:-}
@@ -74,7 +80,7 @@ services:
     environment:
       # Only the database URL: the migrate subcommand never needs owner
       # secrets. Credentials flow via environment only.
-      - PORTCULLIS_DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
+      - PORTCULLIS_DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD:?set DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
     command: ["migrate"]  # ENTRYPOINT is control-plane; runs `control-plane migrate`
     depends_on:
       portcullis_db:
@@ -95,6 +101,7 @@ services:
     build:
       context: ./apps/control-plane
       args:
+        <<: *build_metadata
         # The Caddy binary inside this image must match the gateway's
         # DNS-01 capability: with a DNS-01 TLS mode, caddy validate/reload
         # needs the caddy-dns plugin registered in the same binary.
@@ -106,9 +113,9 @@ services:
     cpus: 1.0
     environment:
       <<: *gateway_environment
-      PORTCULLIS_PASSCODE: ${PORTCULLIS_PASSCODE}
-      PORTCULLIS_SESSION_SECRET: ${PORTCULLIS_SESSION_SECRET}
-      PORTCULLIS_DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
+      PORTCULLIS_PASSCODE: ${PORTCULLIS_PASSCODE:?set PORTCULLIS_PASSCODE}
+      PORTCULLIS_SESSION_SECRET: ${PORTCULLIS_SESSION_SECRET:?set PORTCULLIS_SESSION_SECRET}
+      PORTCULLIS_DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD:?set DB_PASSWORD}@portcullis_db:5432/${DB_NAME}
       PORTCULLIS_ADMIN_SOCKET: /run/portcullis/admin.sock
       PORTCULLIS_ADDR: ${PORTCULLIS_ADDR:-}
       PORTCULLIS_GENERATED_DIR: ${PORTCULLIS_GENERATED_DIR:-}
@@ -158,7 +165,7 @@ services:
     environment:
       - POSTGRES_DB=${DB_NAME}
       - POSTGRES_USER=${DB_USER}
-      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_PASSWORD=${DB_PASSWORD:?set DB_PASSWORD}
     volumes:
       - ./data/pg_data:/var/lib/postgresql
     networks:
@@ -181,6 +188,7 @@ services:
       - backup
     build:
       context: ./docker/backup
+      args: *build_metadata
     image: portcullis-backup:latest
     container_name: portcullis_backup
     restart: unless-stopped
@@ -189,7 +197,7 @@ services:
     environment:
       - PGHOST=portcullis_db
       - PGUSER=${DB_USER}
-      - PGPASSWORD=${DB_PASSWORD}
+      - PGPASSWORD=${DB_PASSWORD:?set DB_PASSWORD}
       - MANAGER_DB=${DB_NAME}
       - BACKUP_SCHEDULE=${BACKUP_SCHEDULE:-0 3 * * *}
       - BACKUP_TZ=${BACKUP_TZ:-Europe/Rome}
